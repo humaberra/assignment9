@@ -42,8 +42,8 @@ function pickFields(body, fields) {
   );
 }
 
-// isObjectIdOrHexString accepts only real ObjectIds or 24-character hex strings.
-// (isValidObjectId would also accept ANY 12-character string such as "aaaaaaaaaaaa".)
+// isObjectIdOrHexString accepts only an ObjectId or a 24-character hex string,
+// which is exactly what our ids look like (see the README self-study notes).
 function isValidId(id) {
   return mongoose.isObjectIdOrHexString(id);
 }
