@@ -191,3 +191,413 @@ second `$group` counts the books per genre. The two pipelines run in parallel.
 - A `400` response shows the main message **and every item of `details`**.
 - The screen only changes after the server confirms; submit buttons are disabled
   while a request is running; stale list requests are aborted.
+  
+---
+
+## 4. Testing evidence
+
+All requests below were run with `curl --include` (Git Bash) against a freshly
+seeded database (`npm run seed`). They cover every case required in Section 7,
+plus malformed JSON, a repeated query parameter and an unknown route.
+## curl evidence
+
+### 1. GET /api/stats (before the change)
+
+```
+$ curl --include http://localhost:3000/api/stats
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 127
+ETag: W/"7f-0LTOD0F26xAABnrHuZTsESRPUCE"
+Date: Mon, 30 Nov 2026 16:41:36 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"total":8,"read":4,"unread":4,"averageRating":4.7,"byGenre":{"fantasy":2,"fiction":3,"history":1,"non-fiction":1,"science":1}}
+```
+
+### 2. 200: list with several query parameters (X-Total-Count)
+
+```
+$ curl --include http://localhost:3000/api/books?genre=fiction&tag=classic&sort=year&order=desc&limit=2
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+X-Total-Count: 3
+Content-Type: application/json; charset=utf-8
+Content-Length: 550
+ETag: W/"226-f+97aYuVKLLK3XkoxAm1v2hQJgU"
+Date: Mon, 30 Nov 2026 16:41:36 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+[{"title":"Dune","author":{"name":"Frank Herbert","id":"6b0da73e45fe4eda1b683303"},"year":1965,"genre":"fiction","read":true,"rating":5,"tags":["classic","space"],"createdAt":"2026-11-30T16:41:34.192Z","updatedAt":"2026-11-30T16:41:34.192Z","id":"6b0da73e45fe4eda1b68330a"},{"title":"1984","author":{"name":"George Orwell","id":"6b0da73e45fe4eda1b683307"},"year":1949,"genre":"fiction","read":true,"rating":5,"tags":["classic","dystopia"],"createdAt":"2026-11-30T16:41:34.192Z","updatedAt":"2026-11-30T16:41:34.192Z","id":"6b0da73e45fe4eda1b68330e"}]
+```
+
+### 3. 200: one book with the populated author
+
+```
+$ curl --include http://localhost:3000/api/books/6b0da73e45fe4eda1b68330a
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 272
+ETag: W/"110-x4Kyejrvp+HOJz2U4PJKdBgQp5I"
+Date: Mon, 30 Nov 2026 16:41:36 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"title":"Dune","author":{"name":"Frank Herbert","id":"6b0da73e45fe4eda1b683303"},"year":1965,"genre":"fiction","read":true,"rating":5,"tags":["classic","space"],"createdAt":"2026-11-30T16:41:34.192Z","updatedAt":"2026-11-30T16:41:34.192Z","id":"6b0da73e45fe4eda1b68330a"}
+```
+
+### 4. 201: create a book (Location header)
+
+```
+$ curl --include -X POST http://localhost:3000/api/books -H Content-Type: application/json -d {"title":"The Universe in a Nutshell","author":"6b0da73e45fe4eda1b683306","year":2001,"genre":"science","tags":["Physics"," Space "]}
+HTTP/1.1 201 Created
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Location: /api/books/6b0da740cd39e27754f98d76
+Content-Type: application/json; charset=utf-8
+Content-Length: 300
+ETag: W/"12c-kwMwmADiMAG5wnrnjc53qtr1BzA"
+Date: Mon, 30 Nov 2026 16:41:36 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"title":"The Universe in a Nutshell","author":{"name":"Stephen Hawking","id":"6b0da73e45fe4eda1b683306"},"year":2001,"genre":"science","read":false,"rating":null,"tags":["physics","space"],"createdAt":"2026-11-30T16:41:36.319Z","updatedAt":"2026-11-30T16:41:36.319Z","id":"6b0da740cd39e27754f98d76"}
+```
+
+### 5. GET /api/stats (after the change: one more science book)
+
+```
+$ curl --include http://localhost:3000/api/stats
+HTTP/1.1 200 OK
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 127
+ETag: W/"7f-Cv9I5nnPeTWulN7unMVKWxZCnqQ"
+Date: Mon, 30 Nov 2026 16:41:36 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"total":9,"read":4,"unread":5,"averageRating":4.7,"byGenre":{"fantasy":2,"fiction":3,"history":1,"non-fiction":1,"science":2}}
+```
+
+### 6. 400: invalid body (details)
+
+```
+$ curl --include -X POST http://localhost:3000/api/books -H Content-Type: application/json -d {"title":"   ","year":3000,"genre":"poetry","tags":["a","b","c","d","e","f"]}
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 254
+ETag: W/"fe-UcFSVQ5qzYRns7vazxbbr9sHrDA"
+Date: Mon, 30 Nov 2026 16:41:37 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Validation failed","details":["author is required","title is required","year must be an integer between 1000 and the current year","genre must be one of: fiction, non-fiction, science, history, fantasy, other","a book can have at most 5 tags"]}
+```
+
+### 7. 400: rating for a book that is not read
+
+```
+$ curl --include -X PATCH http://localhost:3000/api/books/6b0da740cd39e27754f98d76 -H Content-Type: application/json -d {"rating":4}
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 84
+ETag: W/"54-RtLFNsYU7OR5GYvq+rBzhJIgbqs"
+Date: Mon, 30 Nov 2026 16:41:37 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Validation failed","details":["rating is only allowed when read is true"]}
+```
+
+### 8. 400: malformed id
+
+```
+$ curl --include http://localhost:3000/api/books/abc
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 70
+ETag: W/"46-EOUYxYyEQk3NkFjJJ9JRuwV3d3I"
+Date: Mon, 30 Nov 2026 16:41:37 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Invalid id \"abc\": it must be a 24-character hex ObjectId"}
+```
+
+### 9. 404: well-formed id that does not exist
+
+```
+$ curl --include http://localhost:3000/api/books/000000000000000000000000
+HTTP/1.1 404 Not Found
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 59
+ETag: W/"3b-lS81OEVu224vHSE/1lAYnsWuPPU"
+Date: Mon, 30 Nov 2026 16:41:37 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Book with id 000000000000000000000000 not found"}
+```
+
+### 10. 400: author id that does not exist
+
+```
+$ curl --include -X POST http://localhost:3000/api/books -H Content-Type: application/json -d {"title":"Ghost Book","author":"000000000000000000000000","year":2000}
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 82
+ETag: W/"52-uzjxQivoSaApBtfoSueEiJc0VXw"
+Date: Mon, 30 Nov 2026 16:41:37 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"author \"000000000000000000000000\" does not match any existing author"}
+```
+
+### 11. 409: duplicate book (same title in another case, same author)
+
+```
+$ curl --include -X POST http://localhost:3000/api/books -H Content-Type: application/json -d {"title":"dune","author":"6b0da73e45fe4eda1b683303","year":1965}
+HTTP/1.1 409 Conflict
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 64
+ETag: W/"40-3Fyiw3pFbWgyBAldzVf7Q/Mbanw"
+Date: Mon, 30 Nov 2026 16:41:37 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"A book with this title by this author already exists"}
+```
+
+### 12. 409: delete an author who still has books
+
+```
+$ curl --include -X DELETE http://localhost:3000/api/authors/6b0da73e45fe4eda1b683307
+HTTP/1.1 409 Conflict
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 75
+ETag: W/"4b-tY9p8crlLRXNQIkvvdiZrd4JZZY"
+Date: Mon, 30 Nov 2026 16:41:37 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Cannot delete \"George Orwell\": the author still has 2 book(s)"}
+```
+
+### 13. 204: delete a book
+
+```
+$ curl --include -X DELETE http://localhost:3000/api/books/6b0da740cd39e27754f98d76
+HTTP/1.1 204 No Content
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Date: Mon, 30 Nov 2026 16:41:37 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+
+```
+
+### 14. 404: the same delete repeated
+
+```
+$ curl --include -X DELETE http://localhost:3000/api/books/6b0da740cd39e27754f98d76
+HTTP/1.1 404 Not Found
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 59
+ETag: W/"3b-IIQ578x1VV0WIq1S8t+FPz57r6E"
+Date: Mon, 30 Nov 2026 16:41:38 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Book with id 6b0da740cd39e27754f98d76 not found"}
+```
+
+### 15. 400: malformed JSON
+
+```
+$ curl --include -X POST http://localhost:3000/api/books -H Content-Type: application/json -d {"title": "Broken"
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 48
+ETag: W/"30-aN4vOcZSAqz3S4T1znDK+th71A4"
+Date: Mon, 30 Nov 2026 16:41:38 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Request body contains malformed JSON"}
+```
+
+### 16. 400: repeated query parameter
+
+```
+$ curl --include http://localhost:3000/api/books?genre=fiction&genre=history
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 55
+ETag: W/"37-8pR1kKbNTURjBwXLtJvNqG3oFeQ"
+Date: Mon, 30 Nov 2026 16:41:38 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Query parameter must not be repeated: genre"}
+```
+
+### 17. 404: unknown /api route
+
+```
+$ curl --include http://localhost:3000/api/nothing
+HTTP/1.1 404 Not Found
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 21
+ETag: W/"15-bm7tJgu8FHlq5QU+Y6gDxOGPfRc"
+Date: Mon, 30 Nov 2026 16:41:38 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Not found"}
+```
+
+## mongosh evidence
+
+### db.books.findOne()
+
+```
+{
+  _id: ObjectId('6b0da73e45fe4eda1b68330a'),
+  title: 'Dune',
+  author: ObjectId('6b0da73e45fe4eda1b683303'),
+  year: 1965,
+  genre: 'fiction',
+  read: true,
+  rating: 5,
+  tags: [ 'classic', 'space' ],
+  __v: 0,
+  createdAt: ISODate('2026-11-30T16:41:34.192Z'),
+  updatedAt: ISODate('2026-11-30T16:41:34.192Z')
+}
+```
+
+### db.authors.findOne()
+
+```
+{
+  _id: ObjectId('6b0da73e45fe4eda1b683303'),
+  name: 'Frank Herbert',
+  born: 1920,
+  __v: 0,
+  createdAt: ISODate('2026-11-30T16:41:34.186Z'),
+  updatedAt: ISODate('2026-11-30T16:41:34.186Z')
+}
+```
+
+### db.books.getIndexes()
+
+```
+[
+  { v: 2, key: { _id: 1 }, name: '_id_' },
+  {
+    v: 2,
+    key: { title: 1, author: 1 },
+    name: 'title_1_author_1',
+    unique: true,
+    collation: {
+      locale: 'en',
+      caseLevel: false,
+      caseFirst: 'off',
+      strength: 2,
+      numericOrdering: false,
+      alternate: 'non-ignorable',
+      maxVariable: 'punct',
+      normalization: false,
+      backwards: false,
+      version: '57.1'
+    }
+  },
+  { v: 2, key: { author: 1 }, name: 'author_1' }
+]
+```
+
+### What the mongosh output shows
+
+- **`db.books.findOne()`**: the book stores its author **only as a reference**,
+  `author: ObjectId('...')`: there is no name inside the book document. The name
+  in the API response comes from `populate`, which reads the `authors`
+  collection. The tags, on the other hand, are **embedded** directly in the book
+  as an array of strings. In the database the fields are `_id` and `__v`; the
+  API never shows them because of the shared `toJSON` transform.
+- **`db.authors.findOne()`**: an author is its own document in its own
+  collection. Its `_id` is exactly the value stored in the book's `author`
+  field. `createdAt` and `updatedAt` are maintained by Mongoose (`timestamps`).
+- **`db.books.getIndexes()`**: besides the default `_id_` index there is
+  **`title_1_author_1` with `unique: true`** and a **collation with
+  `strength: 2`**. Strength 2 compares letters without looking at upper/lower
+  case, so "Dune" and "dune" by the same author are the same key, which is why
+  request 11 above was a `409`. `author_1` is a normal index that makes
+  "books of this author" fast (the author filter and the check before deleting
+  an author).
