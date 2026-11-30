@@ -523,6 +523,27 @@ Keep-Alive: timeout=5
 {"error":"Not found"}
 ```
 
+### 18. 400: PATCH with only `read: false` on a rated book
+
+The rating rule is checked even when only `read` is sent, because PATCH uses
+find → change → `save()` and the whole document is validated.
+
+```
+$ curl --include -X PATCH http://localhost:3000/api/books/<id of Dune> -H "Content-Type: application/json" -d '{"read":false}'
+HTTP/1.1 400 Bad Request
+X-Powered-By: Express
+Access-Control-Allow-Origin: http://localhost:5173
+Vary: Origin
+Access-Control-Expose-Headers: X-Total-Count,Location
+Content-Type: application/json; charset=utf-8
+Content-Length: 84
+Date: Mon, 30 Nov 2026 17:24:15 GMT
+Connection: keep-alive
+Keep-Alive: timeout=5
+
+{"error":"Validation failed","details":["rating is only allowed when read is true"]}
+```
+
 ## mongosh evidence
 
 ### db.books.findOne()
