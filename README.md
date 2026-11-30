@@ -658,17 +658,7 @@ would move them to their own collection and reference them; if an author were
 only a name that is never edited, I could embed the name in the book.
 
 ### 6. Integrity and `populate`
-To test it without the check, I deleted an author who still had a book directly
-in the database (`db.authors.deleteOne({ name: 'James Clear' })` in mongosh, which
-is exactly what happens when the route does not check). Requesting "Atomic
-Habits" then returned the book with **`"author": null`**: the book still stores
-the old ObjectId, but `populate` finds no author with that id (my client
-shows "Unknown author" in that case). With Mongoose's debug option I saw that a list of books with
-`populate` sends **two queries**: one `books.find(...)` with `limit: 10`, then
-**one** `authors.find({ _id: { $in: [...] } })` with the distinct author ids
-(8 books but only 7 ids, because Orwell has two books). It does not send one
-query per book.
-
+I temporarily disabled my check (`if (false && bookCount > 0)`), deleted James Clear, who still had "Atomic Habits", and got `204`; requesting the book then returned it with **`"author": null`**, and the client showed "Unknown author". The book still stores the old ObjectId, but `populate` finds no author with that id, because MongoDB itself never protects references. With Mongoose's debug option I saw that a list of ten books with `populate` sends only **two queries**: one `books.find(...)` with `limit: 10`, then **one** `authors.find({ _id: { $in: [...] } })` with the distinct author ids (8 books but 7 ids, because Orwell has two books). I restored the check with `git checkout` and re-seeded the database.
 ### 7. Secrets and configuration
 The real connection string is only in **`server/.env`**, which is in
 `.gitignore` and never committed. `server/.env.example` (committed) contains only
