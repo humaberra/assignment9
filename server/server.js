@@ -2,7 +2,7 @@ import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
 import Author from './models/Author.js';
-import Book from './models/Book.js';
+import Book, { GENRES } from './models/Book.js';
 
 const app = express();
 
@@ -102,13 +102,113 @@ function translateDatabaseError(error) {
 
   return null;
 }
+// Escapes characters that have a special meaning in a regular expression,
+// so a search for "c++" or "(" is treated as plain text.
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// ---------- Query options for GET /api/books ----------
+
+const LIST_QUERY_PARAMS = ['genre', 'read', 'author', 'tag', 'q', 'sort', 'order', 'limit', 'page'];
+const SORT_FIELDS = ['title', 'year', 'rating', 'createdAt'];
+const DEFAULT_LIMIT = 10;
+const MAX_LIMIT = 50;
+
+// Returns { options } with clean values, or { error } with a message.
+// Query values are strings; a repeated parameter arrives as an array.
+function parseListQuery(query) {
+  const repeated = LIST_QUERY_PARAMS.filter((name) => Array.isArray(query[name]));
+  if (repeated.length > 0) {
+    return { error: `Query parameter must not be repeated: ${repeated.join(', ')}` };
+  }
+
+  const errors = [];
+  const { genre, read, author, tag, q, sort, order, limit, page } = query;
+
+  if (genre !== undefined && !GENRES.includes(genre)) {
+    errors.push(`genre must be one of: ${GENRES.join(', ')}`);
+  }
+  if (read !== undefined && read !== 'true' && read !== 'false') {
+    errors.push('read must be "true" or "false"');
+  }
+  if (author !== undefined && !isValidId(author)) {
+    errors.push('author must be a valid author id');
+  }
+  if (tag !== undefined && (tag.trim().length < 1 || tag.trim().length > 20)) {
+    errors.push('tag must be 1 to 20 characters');
+  }
+  if (q !== undefined && q.trim().length > 100) {
+    errors.push('q must be at most 100 characters');
+  }
+  if (sort !== undefined && !SORT_FIELDS.includes(sort)) {
+    errors.push(`sort must be one of: ${SORT_FIELDS.join(', ')}`);
+  }
+  if (order !== undefined && order !== 'asc' && order !== 'desc') {
+    errors.push('order must be "asc" or "desc"');
+  }
+  if (limit !== undefined && (!/^[1-9]\d*$/.test(limit) || Number(limit) > MAX_LIMIT)) {
+    errors.push(`limit must be an integer from 1 to ${MAX_LIMIT}`);
+  }
+  if (page !== undefined && (!/^[1-9]\d*$/.test(page) || !Number.isSafeInteger(Number(page)))) {
+    errors.push('page must be a positive integer');
+  }
+
+  if (errors.length > 0) {
+    return { error: errors.join('; ') };
+  }
+
+  return {
+    options: {
+      genre: genre ?? null,
+      read: read === undefined ? null : read === 'true',
+      author: author ?? null,
+      tag: tag === undefined ? null : tag.trim().toLowerCase(),
+      q: q?.trim() || null, // empty search = no filter
+      sort: sort ?? 'createdAt',
+      order: order ?? 'asc',
+      limit: limit === undefined ? DEFAULT_LIMIT : Number(limit),
+      page: page === undefined ? 1 : Number(page),
+    },
+  };
+}
+
+// Builds the MongoDB filter from the parsed options (a new object)
+function buildBookFilter({ genre, read, author, tag, q }) {
+  return {
+    ...(genre !== null && { genre }),
+    ...(read !== null && { read }),
+    ...(author !== null && { author }),
+    ...(tag !== null && { tags: tag }),
+    ...(q !== null && { title: { $regex: escapeRegex(q), $options: 'i' } }),
+  };
+}
 
 // ---------- Author routes ----------
 
-// GET /api/authors -> all authors, sorted by name
-app.get('/api/authors', async (req, res) => {
-  const authors = await Author.find().sort({ name: 1 });
-  res.status(200).json(authors);
+// GET /api/books -> list with filters, sorting and paging.
+// The body stays an array; the total for the same filter goes in X-Total-Count.
+app.get('/api/books', async (req, res) => {
+  const parsed = parseListQuery(req.query);
+  if (parsed.error) {
+    return res.status(400).json({ error: parsed.error });
+  }
+
+  const { sort, order, page, limit } = parsed.options;
+  const filter = buildBookFilter(parsed.options);
+  const direction = order === 'desc' ? -1 : 1;
+
+  // _id is a tie-breaker so the order (and the paging) is stable
+  const [books, total] = await Promise.all([
+    Book.find(filter)
+      .sort({ [sort]: direction, _id: direction })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .populate(AUTHOR_POPULATE),
+    Book.countDocuments(filter),
+  ]);
+
+  res.status(200).set('X-Total-Count', String(total)).json(books);
 });
 
 // GET /api/authors/:id -> one author
