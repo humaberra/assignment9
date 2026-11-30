@@ -1,6 +1,6 @@
 # Assignment 10 – Reading List with MongoDB
 
-**Hüma Berra Kolukısa – 230408056**
+**Hüma Berra Kolukısa – 230408056**  
 Web Programming – Fall 2026
 
 The Reading List application from Assignment 9, now backed by a real database:
@@ -29,6 +29,7 @@ docker compose logs mongo     # MongoDB's own log (useful when something fails)
 - image pinned to MongoDB major version 8 (`mongo:8.0.4`, see *Challenges*)
 - port published **to this computer only** (`127.0.0.1:27017:27017`)
 - data stored in the **named volume** `mongo-data`
+- the file is named `compose.yaml`, as in the required project structure
 
 ### 1.2 Server (Express 5 + Mongoose) – port 3000
 ```bash
@@ -191,17 +192,19 @@ second `$group` counts the books per genre. The two pipelines run in parallel.
 - A `400` response shows the main message **and every item of `details`**.
 - The screen only changes after the server confirms; submit buttons are disabled
   while a request is running; stale list requests are aborted.
-  
+
 ---
 
 ## 4. Testing evidence
 
 All requests below were run with `curl --include` (Git Bash) against a freshly
 seeded database (`npm run seed`). They cover every case required in Section 7,
-plus malformed JSON, a repeated query parameter and an unknown route.
-## curl evidence
+plus malformed JSON, a repeated query parameter, an unknown route and a PATCH
+that sends only `read`.
 
-### 1. GET /api/stats (before the change)
+### curl evidence
+
+#### 1. GET /api/stats (before the change)
 
 ```
 $ curl --include http://localhost:3000/api/stats
@@ -220,10 +223,10 @@ Keep-Alive: timeout=5
 {"total":8,"read":4,"unread":4,"averageRating":4.7,"byGenre":{"fantasy":2,"fiction":3,"history":1,"non-fiction":1,"science":1}}
 ```
 
-### 2. 200: list with several query parameters (X-Total-Count)
+#### 2. 200: list with several query parameters (X-Total-Count)
 
 ```
-$ curl --include http://localhost:3000/api/books?genre=fiction&tag=classic&sort=year&order=desc&limit=2
+$ curl --include "http://localhost:3000/api/books?genre=fiction&tag=classic&sort=year&order=desc&limit=2"
 HTTP/1.1 200 OK
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
@@ -240,7 +243,7 @@ Keep-Alive: timeout=5
 [{"title":"Dune","author":{"name":"Frank Herbert","id":"6b0da73e45fe4eda1b683303"},"year":1965,"genre":"fiction","read":true,"rating":5,"tags":["classic","space"],"createdAt":"2026-11-30T16:41:34.192Z","updatedAt":"2026-11-30T16:41:34.192Z","id":"6b0da73e45fe4eda1b68330a"},{"title":"1984","author":{"name":"George Orwell","id":"6b0da73e45fe4eda1b683307"},"year":1949,"genre":"fiction","read":true,"rating":5,"tags":["classic","dystopia"],"createdAt":"2026-11-30T16:41:34.192Z","updatedAt":"2026-11-30T16:41:34.192Z","id":"6b0da73e45fe4eda1b68330e"}]
 ```
 
-### 3. 200: one book with the populated author
+#### 3. 200: one book with the populated author
 
 ```
 $ curl --include http://localhost:3000/api/books/6b0da73e45fe4eda1b68330a
@@ -259,10 +262,10 @@ Keep-Alive: timeout=5
 {"title":"Dune","author":{"name":"Frank Herbert","id":"6b0da73e45fe4eda1b683303"},"year":1965,"genre":"fiction","read":true,"rating":5,"tags":["classic","space"],"createdAt":"2026-11-30T16:41:34.192Z","updatedAt":"2026-11-30T16:41:34.192Z","id":"6b0da73e45fe4eda1b68330a"}
 ```
 
-### 4. 201: create a book (Location header)
+#### 4. 201: create a book (Location header)
 
 ```
-$ curl --include -X POST http://localhost:3000/api/books -H Content-Type: application/json -d {"title":"The Universe in a Nutshell","author":"6b0da73e45fe4eda1b683306","year":2001,"genre":"science","tags":["Physics"," Space "]}
+$ curl --include -X POST http://localhost:3000/api/books -H "Content-Type: application/json" -d '{"title":"The Universe in a Nutshell","author":"6b0da73e45fe4eda1b683306","year":2001,"genre":"science","tags":["Physics"," Space "]}'
 HTTP/1.1 201 Created
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
@@ -279,7 +282,7 @@ Keep-Alive: timeout=5
 {"title":"The Universe in a Nutshell","author":{"name":"Stephen Hawking","id":"6b0da73e45fe4eda1b683306"},"year":2001,"genre":"science","read":false,"rating":null,"tags":["physics","space"],"createdAt":"2026-11-30T16:41:36.319Z","updatedAt":"2026-11-30T16:41:36.319Z","id":"6b0da740cd39e27754f98d76"}
 ```
 
-### 5. GET /api/stats (after the change: one more science book)
+#### 5. GET /api/stats (after the change: one more science book)
 
 ```
 $ curl --include http://localhost:3000/api/stats
@@ -298,10 +301,10 @@ Keep-Alive: timeout=5
 {"total":9,"read":4,"unread":5,"averageRating":4.7,"byGenre":{"fantasy":2,"fiction":3,"history":1,"non-fiction":1,"science":2}}
 ```
 
-### 6. 400: invalid body (details)
+#### 6. 400: invalid body (details)
 
 ```
-$ curl --include -X POST http://localhost:3000/api/books -H Content-Type: application/json -d {"title":"   ","year":3000,"genre":"poetry","tags":["a","b","c","d","e","f"]}
+$ curl --include -X POST http://localhost:3000/api/books -H "Content-Type: application/json" -d '{"title":"   ","year":3000,"genre":"poetry","tags":["a","b","c","d","e","f"]}'
 HTTP/1.1 400 Bad Request
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
@@ -317,10 +320,10 @@ Keep-Alive: timeout=5
 {"error":"Validation failed","details":["author is required","title is required","year must be an integer between 1000 and the current year","genre must be one of: fiction, non-fiction, science, history, fantasy, other","a book can have at most 5 tags"]}
 ```
 
-### 7. 400: rating for a book that is not read
+#### 7. 400: rating for a book that is not read
 
 ```
-$ curl --include -X PATCH http://localhost:3000/api/books/6b0da740cd39e27754f98d76 -H Content-Type: application/json -d {"rating":4}
+$ curl --include -X PATCH http://localhost:3000/api/books/6b0da740cd39e27754f98d76 -H "Content-Type: application/json" -d '{"rating":4}'
 HTTP/1.1 400 Bad Request
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
@@ -336,7 +339,7 @@ Keep-Alive: timeout=5
 {"error":"Validation failed","details":["rating is only allowed when read is true"]}
 ```
 
-### 8. 400: malformed id
+#### 8. 400: malformed id
 
 ```
 $ curl --include http://localhost:3000/api/books/abc
@@ -355,7 +358,7 @@ Keep-Alive: timeout=5
 {"error":"Invalid id \"abc\": it must be a 24-character hex ObjectId"}
 ```
 
-### 9. 404: well-formed id that does not exist
+#### 9. 404: well-formed id that does not exist
 
 ```
 $ curl --include http://localhost:3000/api/books/000000000000000000000000
@@ -374,10 +377,10 @@ Keep-Alive: timeout=5
 {"error":"Book with id 000000000000000000000000 not found"}
 ```
 
-### 10. 400: author id that does not exist
+#### 10. 400: author id that does not exist
 
 ```
-$ curl --include -X POST http://localhost:3000/api/books -H Content-Type: application/json -d {"title":"Ghost Book","author":"000000000000000000000000","year":2000}
+$ curl --include -X POST http://localhost:3000/api/books -H "Content-Type: application/json" -d '{"title":"Ghost Book","author":"000000000000000000000000","year":2000}'
 HTTP/1.1 400 Bad Request
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
@@ -393,10 +396,10 @@ Keep-Alive: timeout=5
 {"error":"author \"000000000000000000000000\" does not match any existing author"}
 ```
 
-### 11. 409: duplicate book (same title in another case, same author)
+#### 11. 409: duplicate book (same title in another case, same author)
 
 ```
-$ curl --include -X POST http://localhost:3000/api/books -H Content-Type: application/json -d {"title":"dune","author":"6b0da73e45fe4eda1b683303","year":1965}
+$ curl --include -X POST http://localhost:3000/api/books -H "Content-Type: application/json" -d '{"title":"dune","author":"6b0da73e45fe4eda1b683303","year":1965}'
 HTTP/1.1 409 Conflict
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
@@ -412,7 +415,7 @@ Keep-Alive: timeout=5
 {"error":"A book with this title by this author already exists"}
 ```
 
-### 12. 409: delete an author who still has books
+#### 12. 409: delete an author who still has books
 
 ```
 $ curl --include -X DELETE http://localhost:3000/api/authors/6b0da73e45fe4eda1b683307
@@ -431,7 +434,7 @@ Keep-Alive: timeout=5
 {"error":"Cannot delete \"George Orwell\": the author still has 2 book(s)"}
 ```
 
-### 13. 204: delete a book
+#### 13. 204: delete a book
 
 ```
 $ curl --include -X DELETE http://localhost:3000/api/books/6b0da740cd39e27754f98d76
@@ -447,7 +450,7 @@ Keep-Alive: timeout=5
 
 ```
 
-### 14. 404: the same delete repeated
+#### 14. 404: the same delete repeated
 
 ```
 $ curl --include -X DELETE http://localhost:3000/api/books/6b0da740cd39e27754f98d76
@@ -466,10 +469,10 @@ Keep-Alive: timeout=5
 {"error":"Book with id 6b0da740cd39e27754f98d76 not found"}
 ```
 
-### 15. 400: malformed JSON
+#### 15. 400: malformed JSON
 
 ```
-$ curl --include -X POST http://localhost:3000/api/books -H Content-Type: application/json -d {"title": "Broken"
+$ curl --include -X POST http://localhost:3000/api/books -H "Content-Type: application/json" -d '{"title": "Broken"'
 HTTP/1.1 400 Bad Request
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
@@ -485,10 +488,10 @@ Keep-Alive: timeout=5
 {"error":"Request body contains malformed JSON"}
 ```
 
-### 16. 400: repeated query parameter
+#### 16. 400: repeated query parameter
 
 ```
-$ curl --include http://localhost:3000/api/books?genre=fiction&genre=history
+$ curl --include "http://localhost:3000/api/books?genre=fiction&genre=history"
 HTTP/1.1 400 Bad Request
 X-Powered-By: Express
 Access-Control-Allow-Origin: http://localhost:5173
@@ -504,7 +507,7 @@ Keep-Alive: timeout=5
 {"error":"Query parameter must not be repeated: genre"}
 ```
 
-### 17. 404: unknown /api route
+#### 17. 404: unknown /api route
 
 ```
 $ curl --include http://localhost:3000/api/nothing
@@ -523,7 +526,7 @@ Keep-Alive: timeout=5
 {"error":"Not found"}
 ```
 
-### 18. 400: PATCH with only `read: false` on a rated book
+#### 18. 400: PATCH with only `read: false` on a rated book
 
 The rating rule is checked even when only `read` is sent, because PATCH uses
 find → change → `save()` and the whole document is validated.
@@ -544,9 +547,9 @@ Keep-Alive: timeout=5
 {"error":"Validation failed","details":["rating is only allowed when read is true"]}
 ```
 
-## mongosh evidence
+### mongosh evidence
 
-### db.books.findOne()
+#### db.books.findOne()
 
 ```
 {
@@ -564,7 +567,7 @@ Keep-Alive: timeout=5
 }
 ```
 
-### db.authors.findOne()
+#### db.authors.findOne()
 
 ```
 {
@@ -577,7 +580,7 @@ Keep-Alive: timeout=5
 }
 ```
 
-### db.books.getIndexes()
+#### db.books.getIndexes()
 
 ```
 [
@@ -604,7 +607,7 @@ Keep-Alive: timeout=5
 ]
 ```
 
-### What the mongosh output shows
+#### What the mongosh output shows
 
 - **`db.books.findOne()`**: the book stores its author **only as a reference**,
   `author: ObjectId('...')`: there is no name inside the book document. The name
@@ -622,19 +625,16 @@ Keep-Alive: timeout=5
   request 11 above was a `409`. `author_1` is a normal index that makes
   "books of this author" fast (the author filter and the check before deleting
   an author).
-  
+
 ---
 
 ## 5. Reasoning questions
 
 ### 1. Persistence
-I ran three experiments and checked `GET /api/stats` after each one (without seeding):
-restarting only the server → `total: 8`; `docker compose down` + `up -d` → still
-`total: 8`; `docker compose down -v` + `up -d` → `total: 0`. The data is not in the server process and not in the
-container: it lives in the **named volume** `mongo-data`, mounted at `/data/db`
-(the `volumes:` part of `compose.yaml`). `down` removes the container but keeps
-the volume, so the new container sees the old data; `down -v` also prints
-`Volume assignment9_mongo-data Removed`, so the database starts empty.
+Restarting only the server and running `docker compose down` + `up -d` both kept `total: 8`, but `docker compose down -v` + `up -d` gave `total: 0` (I did not seed in between).
+The data lives neither in the server process nor in the container, but in the **named volume** `mongo-data`, mounted at `/data/db` (the `volumes:` part of `compose.yaml`).
+`down` removes the container and keeps the volume, so the new container finds the old data.
+`down -v` also deletes the volume (`Volume assignment9_mongo-data Removed`), so MongoDB starts with an empty database.
 
 ### 2. `unique`
 Creating "Dune" by Frank Herbert a second time (in a scratch script) gave a
@@ -648,16 +648,10 @@ first" check could miss a duplicate created at the same moment). My error helper
 (request 11 in the evidence).
 
 ### 3. Update validators
-In a scratch script, `findByIdAndUpdate(id, { year: 3000 })` with **no options**
-gave no error at all, and the book was saved with the impossible year 3000. With
-`runValidators: true` the same kind of update failed with a `ValidationError`
-("year must be an integer between 1000 and the current year") and the stored
-year stayed 3000 from the first update (I restored it to 2011 afterwards). So by
-default update queries skip the schema validators, and even with
-`runValidators` only the updated fields are checked and `this` is the query, not
-the document, so a rule that needs another field (rating needs `read: true`)
-cannot work. With find → change → `save()` the whole document is validated
-every time, which is why `PATCH` and `PUT` use it.
+In a scratch script, `findByIdAndUpdate` with **no options** saved the impossible year 3000 without any error, while the same update with `runValidators: true` failed with a `ValidationError` ("year must be an integer between 1000 and the current year").
+So update queries skip the schema validators by default, and I restored the original year afterwards.
+Even with `runValidators`, only the updated fields are checked and `this` is the query instead of the document, so a rule that depends on another field (a rating needs `read: true`) cannot work there.
+With find → change → `save()` the whole document is validated every time, which is why `PATCH` and `PUT` use it.
 
 ### 4. Not found vs invalid
 A **malformed** id is a string that cannot be an ObjectId at all (for example
@@ -679,7 +673,8 @@ would move them to their own collection and reference them; if an author were
 only a name that is never edited, I could embed the name in the book.
 
 ### 6. Integrity and `populate`
-I temporarily disabled my check (`if (false && bookCount > 0)`), deleted James Clear, who still had "Atomic Habits", and got `204`; requesting the book then returned it with **`"author": null`**, and the client showed "Unknown author". The book still stores the old ObjectId, but `populate` finds no author with that id, because MongoDB itself never protects references. With Mongoose's debug option I saw that a list of ten books with `populate` sends only **two queries**: one `books.find(...)` with `limit: 10`, then **one** `authors.find({ _id: { $in: [...] } })` with the distinct author ids (8 books but 7 ids, because Orwell has two books). I restored the check with `git checkout` and re-seeded the database.
+I temporarily disabled my check (`if (false && bookCount > 0)`), deleted James Clear, who still had "Atomic Habits", and got `204`; requesting the book then returned it with **`"author": null`**. The book still stores the old ObjectId, but `populate` finds no author with that id, because MongoDB itself never protects references. With Mongoose's debug option I saw that a list of ten books with `populate` sends only **two queries**: one `books.find(...)` with `limit: 10`, then **one** `authors.find({ _id: { $in: [...] } })` with the distinct author ids (8 books but 7 ids, because Orwell has two books). I restored the check with `git checkout` and re-seeded the database.
+
 ### 7. Secrets and configuration
 The real connection string is only in **`server/.env`**, which is in
 `.gitignore` and never committed. `server/.env.example` (committed) contains only
