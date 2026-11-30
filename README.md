@@ -601,3 +601,48 @@ Keep-Alive: timeout=5
   request 11 above was a `409`. `author_1` is a normal index that makes
   "books of this author" fast (the author filter and the check before deleting
   an author).
+  
+---
+
+## 5. Reasoning questions
+
+### 1. Persistence
+I ran three experiments and checked `GET /api/stats` after each one (without seeding):
+restarting only the server → `total: 8`; `docker compose down` + `up -d` → still
+`total: 8`; `docker compose down -v` + `up -d` → `total: 0`. The data is not in the server process and not in the
+container: it lives in the **named volume** `mongo-data`, mounted at `/data/db`
+(the `volumes:` part of `compose.yaml`). `down` removes the container but keeps
+the volume, so the new container sees the old data; `down -v` also prints
+`Volume assignment9_mongo-data Removed`, so the database starts empty.
+
+### 2. `unique`
+Creating "Dune" by Frank Herbert a second time (in a scratch script) gave a
+**`MongoServerError` with `code: 11000`** ("E11000 duplicate key error ...
+index: title_1_author_1"), and `error instanceof mongoose.Error.ValidationError`
+was `false`. `unique` is not a validator: Mongoose only uses it to **create a
+unique index**, and the check happens inside MongoDB when the document is
+written, because only the database can see all documents at once (a "search
+first" check could miss a duplicate created at the same moment). My error helper
+`translateDatabaseError` checks `error.code === 11000` and answers `409`
+(request 11 in the evidence).
+
+### 3. Update validators
+In a scratch script, `findByIdAndUpdate(id, { year: 3000 })` with **no options**
+gave no error at all, and the book was saved with the impossible year 3000. With
+`runValidators: true` the same kind of update failed with a `ValidationError`
+("year must be an integer between 1000 and the current year") and the stored
+year stayed 3000 from the first update (I restored it to 2011 afterwards). So by
+default update queries skip the schema validators, and even with
+`runValidators` only the updated fields are checked and `this` is the query, not
+the document, so a rule that needs another field (rating needs `read: true`)
+cannot work. With find → change → `save()` the whole document is validated
+every time, which is why `PATCH` and `PUT` use it.
+
+### 4. Not found vs invalid
+A **malformed** id is a string that cannot be an ObjectId at all (for example
+`abc`); a **well-formed** id is 24 hex characters, so it is a valid ObjectId that
+simply belongs to no document (for example `000000000000000000000000`). For a
+malformed id Mongoose cannot cast it and the query fails with a `CastError`; for a
+well-formed one the query runs normally and `findById` returns `null`. My API
+checks every `:id` with `isObjectIdOrHexString` first and answers `400` for a
+malformed id, and `404` when the query returns `null` (requests 8 and 9).
