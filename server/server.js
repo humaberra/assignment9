@@ -102,6 +102,7 @@ function translateDatabaseError(error) {
 
   return null;
 }
+
 // Escapes characters that have a special meaning in a regular expression,
 // so a search for "c++" or "(" is treated as plain text.
 function escapeRegex(text) {
@@ -186,29 +187,10 @@ function buildBookFilter({ genre, read, author, tag, q }) {
 
 // ---------- Author routes ----------
 
-// GET /api/books -> list with filters, sorting and paging.
-// The body stays an array; the total for the same filter goes in X-Total-Count.
-app.get('/api/books', async (req, res) => {
-  const parsed = parseListQuery(req.query);
-  if (parsed.error) {
-    return res.status(400).json({ error: parsed.error });
-  }
-
-  const { sort, order, page, limit } = parsed.options;
-  const filter = buildBookFilter(parsed.options);
-  const direction = order === 'desc' ? -1 : 1;
-
-  // _id is a tie-breaker so the order (and the paging) is stable
-  const [books, total] = await Promise.all([
-    Book.find(filter)
-      .sort({ [sort]: direction, _id: direction })
-      .skip((page - 1) * limit)
-      .limit(limit)
-      .populate(AUTHOR_POPULATE),
-    Book.countDocuments(filter),
-  ]);
-
-  res.status(200).set('X-Total-Count', String(total)).json(books);
+// GET /api/authors -> all authors, sorted by name
+app.get('/api/authors', async (req, res) => {
+  const authors = await Author.find().sort({ name: 1 });
+  res.status(200).json(authors);
 });
 
 // GET /api/authors/:id -> one author
@@ -282,10 +264,29 @@ app.delete('/api/authors/:id', async (req, res) => {
 
 // ---------- Book routes ----------
 
-// GET /api/books -> all books, oldest first, authors populated
+// GET /api/books -> list with filters, sorting and paging.
+// The body stays an array; the total for the same filter goes in X-Total-Count.
 app.get('/api/books', async (req, res) => {
-  const books = await Book.find().sort({ createdAt: 1, _id: 1 }).populate(AUTHOR_POPULATE);
-  res.status(200).json(books);
+  const parsed = parseListQuery(req.query);
+  if (parsed.error) {
+    return res.status(400).json({ error: parsed.error });
+  }
+
+  const { sort, order, page, limit } = parsed.options;
+  const filter = buildBookFilter(parsed.options);
+  const direction = order === 'desc' ? -1 : 1;
+
+  // _id is a tie-breaker so the order (and the paging) is stable
+  const [books, total] = await Promise.all([
+    Book.find(filter)
+      .sort({ [sort]: direction, _id: direction })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .populate(AUTHOR_POPULATE),
+    Book.countDocuments(filter),
+  ]);
+
+  res.status(200).set('X-Total-Count', String(total)).json(books);
 });
 
 // GET /api/books/:id -> one book with its author populated
@@ -382,7 +383,7 @@ app.delete('/api/books/:id', async (req, res) => {
     return sendInvalidId(res, id);
   }
 
-  const deleted = await Book.findByIdAndDelete(id);
+    const deleted = await Book.findByIdAndDelete(id);
   if (!deleted) {
     return sendNotFound(res, 'Book', id);
   }
