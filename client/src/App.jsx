@@ -7,12 +7,15 @@ import {
   deleteBook,
   getStats,
 } from './api/books.js';
+import { getAuthors, createAuthor, deleteAuthor } from './api/authors.js';
 import BookFilters from './components/BookFilters.jsx';
 import BookList from './components/BookList.jsx';
 import BookForm from './components/BookForm.jsx';
 import StatsPanel from './components/StatsPanel.jsx';
+import AuthorManager from './components/AuthorManager.jsx';
+import ErrorMessage from './components/ErrorMessage.jsx';
 
-const INITIAL_FILTERS = { q: '', genre: '', read: '', sort: '', order: 'asc' };
+const INITIAL_FILTERS = { q: '', genre: '', author: '', read: '', sort: '', order: 'asc' };
 
 export default function App() {
   const [books, setBooks] = useState([]);
@@ -26,8 +29,17 @@ export default function App() {
   const [stats, setStats] = useState(null);
   const [statsError, setStatsError] = useState(null);
 
+  const [authors, setAuthors] = useState([]);
+  const [authorsKey, setAuthorsKey] = useState(0);
+  const [authorBusyId, setAuthorBusyId] = useState(null);
+  const [authorError, setAuthorError] = useState(null);
+
   // Called after every successful change: reloads the list AND the statistics
   const refresh = () => setReloadKey((key) => key + 1);
+
+  function handleFiltersChange(newFilters) {
+    setFilters(newFilters);
+  }
 
   // List: every filter change (or refresh) requests a NEW list from the server.
   // The cleanup aborts the previous request, so a stale response never wins.
@@ -39,7 +51,7 @@ export default function App() {
       setError(null);
       try {
         const data = await getBooks(filters, controller.signal);
-                setBooks(data.books);
+        setBooks(data.books);
       } catch (err) {
         if (err.name === 'AbortError') {
           return; // cancelled on purpose: not a real error
@@ -76,16 +88,33 @@ export default function App() {
     return () => controller.abort();
   }, [reloadKey]);
 
+  // Authors: loaded at start and after an author is added or deleted
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function loadAuthors() {
+      try {
+        setAuthors(await getAuthors(controller.signal));
+      } catch (err) {
+        if (err.name !== 'AbortError') {
+          setAuthorError(err);
+        }
+      }
+    }
+
+    loadAuthors();
+    return () => controller.abort();
+  }, [authorsKey]);
+
   // The screen changes only AFTER the server confirms (no optimistic updates).
-  // Errors are re-thrown to the form, which shows the server's message.
+  // Errors are re-thrown to the form, which shows the server's message and details.
   async function handleSubmitForm(data) {
     if (editingBook) {
       const updated = await replaceBook(editingBook.id, data); // PUT
       setBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
       setEditingBook(null);
     } else {
-      const created = await createBook(data); // POST
-      setBooks((prev) => [...prev, created]);
+      await createBook(data); // POST; the list is then reloaded from the server
     }
     refresh();
   }
@@ -98,7 +127,7 @@ export default function App() {
       await action();
       refresh();
     } catch (err) {
-      setActionError(err.message);
+      setActionError(err);
     } finally {
       setBusyId(null);
     }
@@ -135,6 +164,31 @@ export default function App() {
     });
   }
 
+  // Throws on failure so the author form can show the server's message
+  async function handleAddAuthor(data) {
+    await createAuthor(data);
+    setAuthorsKey((key) => key + 1);
+  }
+
+  async function handleDeleteAuthor(author) {
+    if (!window.confirm(`Delete author "${author.name}"?`)) {
+      return;
+    }
+    setAuthorBusyId(author.id);
+    setAuthorError(null);
+    try {
+      await deleteAuthor(author.id); // 409 if the author still has books
+      setAuthorsKey((key) => key + 1);
+      if (filters.author === author.id) {
+        handleFiltersChange({ ...filters, author: '' });
+      }
+    } catch (err) {
+      setAuthorError(err);
+    } finally {
+      setAuthorBusyId(null);
+    }
+  }
+
   return (
     <div className="app">
       <h1>Reading List</h1>
@@ -143,20 +197,16 @@ export default function App() {
           <BookForm
             key={editingBook ? editingBook.id : 'new'}
             book={editingBook}
+            authors={authors}
             onSubmit={handleSubmitForm}
             onCancel={() => setEditingBook(null)}
           />
-          <BookFilters filters={filters} onChange={setFilters} />
-          {actionError && (
-            <p className="error" role="alert">
-              {actionError}
-            </p>
-          )}
+          <BookFilters filters={filters} authors={authors} onChange={handleFiltersChange} />
+          <ErrorMessage error={actionError} />
           <BookList
             books={books}
             loading={loading}
             error={error}
-            busy={false}
             onEdit={setEditingBook}
             onToggleRead={handleToggleRead}
             onRate={handleRate}
@@ -166,6 +216,13 @@ export default function App() {
         </main>
         <aside>
           <StatsPanel stats={stats} error={statsError} />
+          <AuthorManager
+            authors={authors}
+            onAdd={handleAddAuthor}
+            onDelete={handleDeleteAuthor}
+            busyId={authorBusyId}
+            error={authorError}
+          />
         </aside>
       </div>
     </div>

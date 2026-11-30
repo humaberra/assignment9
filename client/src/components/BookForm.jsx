@@ -1,7 +1,16 @@
 import { useState } from 'react';
 import { GENRES } from '../constants.js';
+import ErrorMessage from './ErrorMessage.jsx';
 
-const EMPTY_VALUES = { title: '', author: '', year: '', genre: 'fiction', read: false, rating: '' };
+const EMPTY_VALUES = {
+  title: '',
+  author: '',
+  year: '',
+  genre: 'fiction',
+  read: false,
+  rating: '',
+  tags: '',
+};
 
 function toFormValues(book) {
   if (!book) {
@@ -9,16 +18,25 @@ function toFormValues(book) {
   }
   return {
     title: book.title,
-    author: book.author,
+    author: book.author?.id ?? '', // the populated author { id, name }
     year: String(book.year),
     genre: book.genre,
     read: book.read,
     rating: book.rating === null ? '' : String(book.rating),
+    tags: book.tags.join(', '),
   };
 }
 
+// "Classic, Space ,  " -> ["Classic", "Space"] (the server lower-cases them)
+function parseTags(text) {
+  return text
+    .split(',')
+    .map((tag) => tag.trim())
+    .filter((tag) => tag !== '');
+}
+
 // Used for both adding (book = null) and editing (book = the book to replace)
-export default function BookForm({ book, onSubmit, onCancel }) {
+export default function BookForm({ book, authors, onSubmit, onCancel }) {
   const [values, setValues] = useState(() => toFormValues(book));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState(null);
@@ -40,18 +58,19 @@ export default function BookForm({ book, onSubmit, onCancel }) {
     try {
       await onSubmit({
         title: values.title,
-        author: values.author,
+        author: values.author === '' ? null : values.author,
         year: values.year === '' ? null : Number(values.year),
         genre: values.genre,
         read: values.read,
         rating: values.rating === '' ? null : Number(values.rating),
+        tags: parseTags(values.tags),
       });
       if (!isEditing) {
         setValues(EMPTY_VALUES);
       }
     } catch (err) {
-      // Show the SERVER's message (duplicate, invalid year, ...)
-      setError(err.message);
+      // Keep the whole error: its message AND the server's details
+      setError(err);
     } finally {
       setSubmitting(false);
     }
@@ -59,7 +78,7 @@ export default function BookForm({ book, onSubmit, onCancel }) {
 
   return (
     <form className="panel" onSubmit={handleSubmit}>
-      <h2>{isEditing ? `Edit book #${book.id}` : 'Add a book'}</h2>
+      <h2>{isEditing ? `Edit "${book.title}"` : 'Add a book'}</h2>
 
       <div className="form-grid">
         <label>
@@ -68,7 +87,14 @@ export default function BookForm({ book, onSubmit, onCancel }) {
         </label>
         <label>
           Author
-          <input value={values.author} onChange={(e) => update('author', e.target.value)} />
+          <select value={values.author} onChange={(e) => update('author', e.target.value)}>
+            <option value="">Choose an author…</option>
+            {authors.map((author) => (
+              <option key={author.id} value={author.id}>
+                {author.name}
+              </option>
+            ))}
+          </select>
         </label>
         <label>
           Year
@@ -83,6 +109,14 @@ export default function BookForm({ book, onSubmit, onCancel }) {
               </option>
             ))}
           </select>
+        </label>
+        <label>
+          Tags (comma-separated)
+          <input
+            placeholder="classic, space"
+            value={values.tags}
+            onChange={(e) => update('tags', e.target.value)}
+          />
         </label>
         <label className="inline">
           <input
@@ -109,11 +143,7 @@ export default function BookForm({ book, onSubmit, onCancel }) {
         </label>
       </div>
 
-      {error && (
-        <p className="error" role="alert">
-          {error}
-        </p>
-      )}
+      <ErrorMessage error={error} />
 
       <div className="form-actions">
         <button type="submit" disabled={submitting}>

@@ -1,7 +1,7 @@
 import { GENRES } from '../constants.js';
 
 // Every change creates a NEW filters object; App then asks the server for a new list
-export default function BookFilters({ filters, onChange }) {
+export default function BookFilters({ filters, authors, onChange }) {
   function update(field, value) {
     onChange({ ...filters, [field]: value });
   }
@@ -12,7 +12,7 @@ export default function BookFilters({ filters, onChange }) {
         Search
         <input
           type="search"
-          placeholder="Title or author"
+          placeholder="Title"
           value={filters.q}
           onChange={(e) => update('q', e.target.value)}
         />
@@ -31,6 +31,18 @@ export default function BookFilters({ filters, onChange }) {
       </label>
 
       <label>
+        Author
+        <select value={filters.author} onChange={(e) => update('author', e.target.value)}>
+          <option value="">All authors</option>
+          {authors.map((author) => (
+            <option key={author.id} value={author.id}>
+              {author.name}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <label>
         Read
         <select value={filters.read} onChange={(e) => update('read', e.target.value)}>
           <option value="">All</option>
@@ -42,9 +54,8 @@ export default function BookFilters({ filters, onChange }) {
       <label>
         Sort by
         <select value={filters.sort} onChange={(e) => update('sort', e.target.value)}>
-          <option value="">Added (id)</option>
+          <option value="">Date added</option>
           <option value="title">Title</option>
-          <option value="author">Author</option>
           <option value="year">Year</option>
           <option value="rating">Rating</option>
         </select>
