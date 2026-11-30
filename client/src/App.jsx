@@ -8,17 +8,21 @@ import {
   getStats,
 } from './api/books.js';
 import { getAuthors, createAuthor, deleteAuthor } from './api/authors.js';
+import { PAGE_SIZE } from './constants.js';
 import BookFilters from './components/BookFilters.jsx';
 import BookList from './components/BookList.jsx';
 import BookForm from './components/BookForm.jsx';
 import StatsPanel from './components/StatsPanel.jsx';
 import AuthorManager from './components/AuthorManager.jsx';
+import Pagination from './components/Pagination.jsx';
 import ErrorMessage from './components/ErrorMessage.jsx';
 
 const INITIAL_FILTERS = { q: '', genre: '', author: '', read: '', sort: '', order: 'asc' };
 
 export default function App() {
   const [books, setBooks] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [filters, setFilters] = useState(INITIAL_FILTERS);
@@ -37,11 +41,13 @@ export default function App() {
   // Called after every successful change: reloads the list AND the statistics
   const refresh = () => setReloadKey((key) => key + 1);
 
+  // A new filter always starts again from page 1
   function handleFiltersChange(newFilters) {
     setFilters(newFilters);
+    setPage(1);
   }
 
-  // List: every filter change (or refresh) requests a NEW list from the server.
+  // List: every filter, page change (or refresh) requests a NEW page from the server.
   // The cleanup aborts the previous request, so a stale response never wins.
   useEffect(() => {
     const controller = new AbortController();
@@ -50,8 +56,14 @@ export default function App() {
       setLoading(true);
       setError(null);
       try {
-        const data = await getBooks(filters, controller.signal);
+        const data = await getBooks({ ...filters, page, limit: PAGE_SIZE }, controller.signal);
+        // The page became empty (e.g. its last book was deleted): go back one page
+        if (data.books.length === 0 && page > 1) {
+          setPage((p) => p - 1);
+          return;
+        }
         setBooks(data.books);
+        setTotal(data.total);
       } catch (err) {
         if (err.name === 'AbortError') {
           return; // cancelled on purpose: not a real error
@@ -66,7 +78,7 @@ export default function App() {
 
     loadBooks();
     return () => controller.abort();
-  }, [filters, reloadKey]);
+  }, [filters, page, reloadKey]);
 
   // Statistics: loaded at start and refreshed after every successful change
   useEffect(() => {
@@ -114,7 +126,7 @@ export default function App() {
       setBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
       setEditingBook(null);
     } else {
-      await createBook(data); // POST; the list is then reloaded from the server
+      await createBook(data); // POST; the page is then reloaded from the server
     }
     refresh();
   }
@@ -160,6 +172,10 @@ export default function App() {
       setBooks((prev) => prev.filter((b) => b.id !== book.id));
       if (editingBook?.id === book.id) {
         setEditingBook(null);
+      }
+      // It was the last book of this page: do not stay on an empty page
+      if (books.length === 1 && page > 1) {
+        setPage((p) => p - 1);
       }
     });
   }
@@ -212,6 +228,13 @@ export default function App() {
             onRate={handleRate}
             onDelete={handleDelete}
             busyId={busyId}
+          />
+          <Pagination
+            page={page}
+            total={total}
+            pageSize={PAGE_SIZE}
+            onChange={setPage}
+            disabled={loading}
           />
         </main>
         <aside>
