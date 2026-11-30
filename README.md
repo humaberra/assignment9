@@ -646,3 +646,89 @@ malformed id Mongoose cannot cast it and the query fails with a `CastError`; for
 well-formed one the query runs normally and `findById` returns `null`. My API
 checks every `:id` with `isObjectIdOrHexString` first and answers `400` for a
 malformed id, and `404` when the query returns `null` (requests 8 and 9).
+
+### 5. Embedding vs referencing
+The tags are small strings that belong only to one book, have no data of their
+own and are always shown together with the book, so embedding them keeps them in
+the same document and needs no extra query. An author is shared by several books
+and has its own data (name, born) that can change, so storing it once and
+referencing it means a rename only changes one document. If tags got their own
+data (a description, a colour) or had to be renamed for every book at once, I
+would move them to their own collection and reference them; if an author were
+only a name that is never edited, I could embed the name in the book.
+
+### 6. Integrity and `populate`
+To test it without the check, I deleted an author who still had a book directly
+in the database (`db.authors.deleteOne({ name: 'James Clear' })` in mongosh, which
+is exactly what happens when the route does not check). Requesting "Atomic
+Habits" then returned the book with **`"author": null`**: the book still stores
+the old ObjectId, but `populate` finds no author with that id (my client
+shows "Unknown author" in that case). With Mongoose's debug option I saw that a list of books with
+`populate` sends **two queries**: one `books.find(...)` with `limit: 10`, then
+**one** `authors.find({ _id: { $in: [...] } })` with the distinct author ids
+(8 books but only 7 ids, because Orwell has two books). It does not send one
+query per book.
+
+### 7. Secrets and configuration
+The real connection string is only in **`server/.env`**, which is in
+`.gitignore` and never committed. `server/.env.example` (committed) contains only
+the local placeholder `mongodb://127.0.0.1:27017/readinglist`, and the same local
+value is the fallback in `server.js` and `seed.js`; it has no password. A
+classmate copies `.env.example` to `.env`; to use a hosted database such as
+MongoDB Atlas, they only put the Atlas `mongodb+srv://...` string in their own
+`.env` (or in the hosting platform's environment variables), without editing any
+code, and that string must never be committed because it contains a password.
+
+---
+
+## 6. Self-study notes
+
+- **Case-insensitive uniqueness.** I used a unique compound index
+  `{ title: 1, author: 1 }` with a **collation** `{ locale: 'en', strength: 2 }`.
+  Strength 2 compares base letters and accents but ignores case, so the index
+  treats "Dune" and "dune" as the same key. Tested with request 11 (`dune` → `409`)
+  and visible in `db.books.getIndexes()`.
+- **Statistics with the aggregation pipeline.** I chose `$group` so MongoDB
+  does the counting and averaging and only the small result travels to Node,
+  instead of loading every book. `$avg` ignores `null` ratings and returns `null`
+  when no book is rated, which is exactly the rule for `averageRating`.
+- **`isValidObjectId` vs `isObjectIdOrHexString`.** `isObjectIdOrHexString`
+  accepts only an ObjectId or a 24-character hex string, which is exactly what my
+  ids look like, so I use it. `isValidObjectId` is the looser one: it asks whether
+  a value *could be cast* to an ObjectId. Many older articles say it returns `true`
+  for any 12-character string; in my test with Mongoose 9.13 it returned `false`
+  for `"aaaaaaaaaaaa"`, so that behaviour has changed. I corrected a comment in
+  `server.js` after this test.
+- **Logging queries.** `mongoose.set('debug', true)` prints every query that
+  Mongoose sends. It showed that `populate` is a second query with `$in`, not a
+  join.
+- **`lean()`.** It returns plain JavaScript objects instead of Mongoose
+  documents. They are faster, but they have no `toJSON` method, so the schema's
+  transform does not run: my test showed the keys `_id` and `__v`, and the JSON
+  started with `"_id"`. That would leak `_id` to the client, so I do not use
+  `lean()` in the routes.
+- **MongoDB logs.** `docker compose logs mongo --tail 30` showed why the `mongo:8`
+  container stopped immediately (see *Challenges*).
+
+---
+
+## 7. Challenges
+
+- **MongoDB 8 did not start in Docker.** `docker compose up -d` said "Started",
+  but the container exited at once. `docker compose logs mongo` showed
+  "MongoDB cannot start: Linux kernel versions 6.19.0 through 7.0.13 have a known
+  incompatibility with this version of MongoDB" (SERVER-121912). Docker Desktop's
+  kernel was `7.0.12-linuxkit`. The `GLIBC_TUNABLES` workaround did not help
+  because the newest images stop on purpose after a version check, so I pinned
+  the image to **`mongo:8.0.4`**, which is still MongoDB major version 8.
+- **A file saved too late.** I once committed `package.json` before saving it in
+  VS Code, so the scripts were still missing `--env-file`; I noticed it from the
+  `npm run dev` output and fixed it in a separate commit.
+- **A broken paste.** While editing `server.js` part of the file was lost, and
+  `GET /api/authors` returned `404 Not found` from the fallback route. I replaced
+  the file with the complete version and committed the fix separately.
+- **curl and JSON quotes.** To avoid PowerShell's quoting problems with JSON
+  bodies, I collected the curl evidence with a small script in Git Bash.
+- **Terminals and folders.** Several commands failed only because the terminal
+  was in the wrong folder (`server/` vs the repository root); running the server,
+  the client and git in separate terminals helped.
