@@ -1,21 +1,8 @@
 import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
-import {
-  getAllBooks,
-  getBookById,
-  findDuplicate,
-  createBook,
-  replaceBook,
-  deleteBook,
-} from './booksStore.js';
-import {
-  parseId,
-  validateBook,
-  isPlainObject,
-  pickBookFields,
-  parseListQuery,
-} from './validate.js';
+import Author from './models/Author.js';
+import Book from './models/Book.js';
 
 const app = express();
 
@@ -24,69 +11,286 @@ const PORT = Number(process.env.PORT) || 3000;
 const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/readinglist';
 
-// CORS: allow ONLY the client's exact origin (never '*')
-app.use(cors({ origin: CLIENT_ORIGIN }));
+// CORS: allow ONLY the client's exact origin (never '*').
+// X-Total-Count and Location are exposed so the browser lets the client read them.
+app.use(cors({ origin: CLIENT_ORIGIN, exposedHeaders: ['X-Total-Count', 'Location'] }));
 
 // Parse JSON request bodies (must be registered BEFORE the routes)
 app.use(express.json());
 
 // ---------- Helpers ----------
 
-function sendInvalidId(res, rawId) {
-  return res
-    .status(400)
-    .json({ error: `Invalid id "${rawId}": id must be a positive integer` });
+const AUTHOR_FIELDS = ['name', 'born'];
+const BOOK_FIELDS = ['title', 'author', 'year', 'genre', 'read', 'rating', 'tags'];
+
+// Values that optional book fields return to when a PUT omits them
+const BOOK_DEFAULTS = { genre: 'other', read: false, rating: null, tags: [] };
+
+// Only the author's id and name are shown inside a book
+const AUTHOR_POPULATE = { path: 'author', select: 'name' };
+
+// true for { ... }, false for null, arrays, strings, numbers, undefined
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function sendBookNotFound(res, id) {
-  return res.status(404).json({ error: `Book with id ${id} not found` });
-}
-
-function sendDuplicate(res, duplicate) {
-  return res.status(409).json({
-    error: `A book titled "${duplicate.title}" by ${duplicate.author} already exists (id ${duplicate.id})`,
-  });
-}
-
-// Keeps only books matching every given filter (filter returns a new array)
-function filterBooks(books, { genre, read, q }) {
-  return books.filter(
-    (book) =>
-      (genre === null || book.genre === genre) &&
-      (read === null || book.read === read) &&
-      (q === null ||
-        book.title.toLowerCase().includes(q) ||
-        book.author.toLowerCase().includes(q))
+// Keeps only the known fields that were actually sent (a new object).
+// "id", "_id", timestamps and unknown fields are dropped.
+function pickFields(body, fields) {
+  return Object.fromEntries(
+    fields.filter((field) => Object.hasOwn(body, field)).map((field) => [field, body[field]])
   );
 }
 
-// Sorts a COPY (toSorted) so the stored array is never changed.
-// Books without a rating always go last when sorting by rating.
-function sortBooks(books, sort, order) {
-  const direction = order === 'desc' ? -1 : 1;
-
-  return books.toSorted((a, b) => {
-    if (sort === 'rating') {
-      if (a.rating === null && b.rating === null) return a.id - b.id;
-      if (a.rating === null) return 1; // a goes after b
-      if (b.rating === null) return -1; // b goes after a
-      return (a.rating - b.rating) * direction || a.id - b.id;
-    }
-
-    if (sort === 'title' || sort === 'author') {
-      const byText = a[sort].localeCompare(b[sort], undefined, { sensitivity: 'base' });
-      return byText * direction || a.id - b.id;
-    }
-
-    // year or id: numeric comparison
-    return (a[sort] - b[sort]) * direction || a.id - b.id;
-  });
+// isObjectIdOrHexString accepts only real ObjectIds or 24-character hex strings.
+// (isValidObjectId would also accept ANY 12-character string such as "aaaaaaaaaaaa".)
+function isValidId(id) {
+  return mongoose.isObjectIdOrHexString(id);
 }
 
-function paginate(books, page, limit) {
-  const start = (page - 1) * limit;
-  return books.slice(start, start + limit); // slice returns a new array
+function sendInvalidId(res, id) {
+  return res.status(400).json({ error: `Invalid id "${id}": it must be a 24-character hex ObjectId` });
 }
+
+function sendNotFound(res, resource, id) {
+  return res.status(404).json({ error: `${resource} with id ${id} not found` });
+}
+
+function sendNotObject(res) {
+  return res.status(400).json({ error: 'Request body must be a JSON object' });
+}
+
+// A book's author must be the id of an EXISTING author.
+// A malformed id is left to the schema (it reports a cast error for "author").
+async function authorIsMissing(authorId) {
+  if (!isValidId(authorId)) {
+    return false;
+  }
+  const exists = await Author.exists({ _id: authorId });
+  return exists === null;
+}
+
+function sendUnknownAuthor(res, authorId) {
+  return res.status(400).json({ error: `author "${authorId}" does not match any existing author` });
+}
+
+// THE error-translation helper. Every route forwards its errors to the error
+// middleware (Express 5 does this for rejected promises), and the middleware
+// calls this ONE function. It returns { status, body } for known database
+// errors, or null for anything else (a real server error).
+function translateDatabaseError(error) {
+  if (error instanceof mongoose.Error.ValidationError) {
+    const details = Object.values(error.errors).map((fieldError) =>
+      fieldError.name === 'CastError'
+        ? `${fieldError.path} has an invalid value (${JSON.stringify(fieldError.value)})`
+        : fieldError.message
+    );
+    return { status: 400, body: { error: 'Validation failed', details } };
+  }
+
+  if (error instanceof mongoose.Error.CastError) {
+    return { status: 400, body: { error: `${error.path} has an invalid value` } };
+  }
+
+  if (error?.code === 11000) {
+    const fields = Object.keys(error.keyPattern ?? {});
+    const message = fields.includes('name')
+      ? 'An author with this name already exists'
+      : 'A book with this title by this author already exists';
+    return { status: 409, body: { error: message } };
+  }
+
+  return null;
+}
+
+// ---------- Author routes ----------
+
+// GET /api/authors -> all authors, sorted by name
+app.get('/api/authors', async (req, res) => {
+  const authors = await Author.find().sort({ name: 1 });
+  res.status(200).json(authors);
+});
+
+// GET /api/authors/:id -> one author
+app.get('/api/authors/:id', async (req, res) => {
+  const { id } = req.params;
+  if (!isValidId(id)) {
+    return sendInvalidId(res, id);
+  }
+
+  const author = await Author.findById(id);
+  if (!author) {
+    return sendNotFound(res, 'Author', id);
+  }
+
+  res.status(200).json(author);
+});
+
+// POST /api/authors -> create an author (duplicate name -> 409 from the unique index)
+app.post('/api/authors', async (req, res) => {
+  if (!isPlainObject(req.body)) {
+    return sendNotObject(res);
+  }
+
+  const author = await Author.create(pickFields(req.body, AUTHOR_FIELDS));
+  res.status(201).location(`/api/authors/${author.id}`).json(author);
+});
+
+// PATCH /api/authors/:id -> change only the fields sent (find -> change -> save)
+app.patch('/api/authors/:id', async (req, res) => {
+  const { id } = req.params;
+  if (!isValidId(id)) {
+    return sendInvalidId(res, id);
+  }
+  if (!isPlainObject(req.body)) {
+    return sendNotObject(res);
+  }
+
+  const author = await Author.findById(id);
+  if (!author) {
+    return sendNotFound(res, 'Author', id);
+  }
+
+  author.set(pickFields(req.body, AUTHOR_FIELDS));
+  await author.save();
+  res.status(200).json(author);
+});
+
+// DELETE /api/authors/:id -> only an author who has no books.
+// MongoDB does not protect references, so the check is done here.
+app.delete('/api/authors/:id', async (req, res) => {
+  const { id } = req.params;
+  if (!isValidId(id)) {
+    return sendInvalidId(res, id);
+  }
+
+  const author = await Author.findById(id);
+  if (!author) {
+    return sendNotFound(res, 'Author', id);
+  }
+
+  const bookCount = await Book.countDocuments({ author: id });
+  if (bookCount > 0) {
+    return res.status(409).json({
+      error: `Cannot delete "${author.name}": the author still has ${bookCount} book(s)`,
+    });
+  }
+
+  await author.deleteOne();
+  res.status(204).end();
+});
+
+// ---------- Book routes ----------
+
+// GET /api/books -> all books, oldest first, authors populated
+app.get('/api/books', async (req, res) => {
+  const books = await Book.find().sort({ createdAt: 1, _id: 1 }).populate(AUTHOR_POPULATE);
+  res.status(200).json(books);
+});
+
+// GET /api/books/:id -> one book with its author populated
+app.get('/api/books/:id', async (req, res) => {
+  const { id } = req.params;
+  if (!isValidId(id)) {
+    return sendInvalidId(res, id);
+  }
+
+  const book = await Book.findById(id).populate(AUTHOR_POPULATE);
+  if (!book) {
+    return sendNotFound(res, 'Book', id);
+  }
+
+  res.status(200).json(book);
+});
+
+// POST /api/books -> create a book from a complete body
+app.post('/api/books', async (req, res) => {
+  if (!isPlainObject(req.body)) {
+    return sendNotObject(res);
+  }
+
+  const fields = pickFields(req.body, BOOK_FIELDS);
+  if (fields.author !== undefined && (await authorIsMissing(fields.author))) {
+    return sendUnknownAuthor(res, fields.author);
+  }
+
+  const book = new Book(fields);
+  await book.save(); // validation + unique index (409) happen here
+  await book.populate(AUTHOR_POPULATE);
+  res.status(201).location(`/api/books/${book.id}`).json(book);
+});
+
+// PUT /api/books/:id -> replace a book with a complete body (find -> change -> save).
+// Optional fields that are omitted return to their defaults.
+app.put('/api/books/:id', async (req, res) => {
+  const { id } = req.params;
+  if (!isValidId(id)) {
+    return sendInvalidId(res, id);
+  }
+  if (!isPlainObject(req.body)) {
+    return sendNotObject(res);
+  }
+
+  const book = await Book.findById(id);
+  if (!book) {
+    return sendNotFound(res, 'Book', id);
+  }
+
+  const fields = pickFields(req.body, BOOK_FIELDS);
+  if (fields.author !== undefined && (await authorIsMissing(fields.author))) {
+    return sendUnknownAuthor(res, fields.author);
+  }
+
+  // Required fields that are missing become undefined -> "required" errors
+  book.set({ title: undefined, author: undefined, year: undefined, ...BOOK_DEFAULTS, ...fields });
+  await book.save();
+  await book.populate(AUTHOR_POPULATE);
+  res.status(200).json(book);
+});
+
+// PATCH /api/books/:id -> change only the fields sent (find -> change -> save).
+// save() validates the whole book, so the rating rule still applies.
+app.patch('/api/books/:id', async (req, res) => {
+  const { id } = req.params;
+  if (!isValidId(id)) {
+    return sendInvalidId(res, id);
+  }
+  if (!isPlainObject(req.body)) {
+    return sendNotObject(res);
+  }
+
+  const book = await Book.findById(id);
+  if (!book) {
+    return sendNotFound(res, 'Book', id);
+  }
+
+  const fields = pickFields(req.body, BOOK_FIELDS);
+  if (fields.author !== undefined && (await authorIsMissing(fields.author))) {
+    return sendUnknownAuthor(res, fields.author);
+  }
+
+  book.set(fields);
+  await book.save();
+  await book.populate(AUTHOR_POPULATE);
+  res.status(200).json(book);
+});
+
+// DELETE /api/books/:id -> 204 with no body
+app.delete('/api/books/:id', async (req, res) => {
+  const { id } = req.params;
+  if (!isValidId(id)) {
+    return sendInvalidId(res, id);
+  }
+
+  const deleted = await Book.findByIdAndDelete(id);
+  if (!deleted) {
+    return sendNotFound(res, 'Book', id);
+  }
+
+  res.status(204).end();
+});
+
+// ---------- Statistics ----------
 
 // Computes statistics from the CURRENT data (nothing is stored separately)
 function computeStats(books) {
@@ -113,130 +317,9 @@ function computeStats(books) {
   };
 }
 
-// ---------- Routes ----------
-
-// GET /api/books -> list with query options
-app.get('/api/books', async (req, res) => {
-  const parsed = parseListQuery(req.query);
-  if (parsed.error) {
-    return res.status(400).json({ error: parsed.error });
-  }
-
-  const books = await getAllBooks();
-  const { sort, order, page, limit } = parsed.options;
-  const result = paginate(sortBooks(filterBooks(books, parsed.options), sort, order), page, limit);
-  res.status(200).json(result);
-});
-
-// GET /api/books/:id -> one book
-app.get('/api/books/:id', async (req, res) => {
-  const id = parseId(req.params.id);
-  if (id === null) {
-    return sendInvalidId(res, req.params.id);
-  }
-
-  const book = await getBookById(id);
-  if (!book) {
-    return sendBookNotFound(res, id);
-  }
-
-  res.status(200).json(book);
-});
-
-// POST /api/books -> create a book from a complete body
-app.post('/api/books', async (req, res) => {
-  const result = validateBook(req.body);
-  if (result.error) {
-    return res.status(400).json({ error: result.error });
-  }
-
-  const duplicate = await findDuplicate(result.book.title, result.book.author);
-  if (duplicate) {
-    return sendDuplicate(res, duplicate);
-  }
-
-  const created = await createBook(result.book);
-  res.status(201).location(`/api/books/${created.id}`).json(created);
-});
-
-// PUT /api/books/:id -> replace a book with a complete body
-app.put('/api/books/:id', async (req, res) => {
-  const id = parseId(req.params.id);
-  if (id === null) {
-    return sendInvalidId(res, req.params.id);
-  }
-
-  const existing = await getBookById(id);
-  if (!existing) {
-    return sendBookNotFound(res, id);
-  }
-
-  const result = validateBook(req.body);
-  if (result.error) {
-    return res.status(400).json({ error: result.error });
-  }
-
-  const duplicate = await findDuplicate(result.book.title, result.book.author, id);
-  if (duplicate) {
-    return sendDuplicate(res, duplicate);
-  }
-
-  const updated = await replaceBook(id, result.book);
-  res.status(200).json(updated);
-});
-
-// PATCH /api/books/:id -> change only the fields sent
-app.patch('/api/books/:id', async (req, res) => {
-  const id = parseId(req.params.id);
-  if (id === null) {
-    return sendInvalidId(res, req.params.id);
-  }
-
-  const existing = await getBookById(id);
-  if (!existing) {
-    return sendBookNotFound(res, id);
-  }
-
-  if (!isPlainObject(req.body)) {
-    return res.status(400).json({ error: 'Request body must be a JSON object' });
-  }
-
-  // Merge: existing values + only the known fields that were sent (new object)
-  const merged = { ...existing, ...pickBookFields(req.body) };
-
-  // The merged book must pass the same validation as a complete book
-  const result = validateBook(merged);
-  if (result.error) {
-    return res.status(400).json({ error: result.error });
-  }
-
-  const duplicate = await findDuplicate(result.book.title, result.book.author, id);
-  if (duplicate) {
-    return sendDuplicate(res, duplicate);
-  }
-
-  const updated = await replaceBook(id, result.book);
-  res.status(200).json(updated);
-});
-
-// DELETE /api/books/:id -> delete a book (204, no body)
-app.delete('/api/books/:id', async (req, res) => {
-  const id = parseId(req.params.id);
-  if (id === null) {
-    return sendInvalidId(res, req.params.id);
-  }
-
-  const deleted = await deleteBook(id);
-  if (!deleted) {
-    return sendBookNotFound(res, id);
-  }
-
-  res.status(204).end();
-});
-
-// GET /api/stats -> statistics computed on every request
+// GET /api/stats -> statistics computed from the database on every request
 app.get('/api/stats', async (req, res) => {
-  const books = await getAllBooks();
+  const books = await Book.find();
   res.status(200).json(computeStats(books));
 });
 
@@ -244,7 +327,7 @@ app.get('/api/stats', async (req, res) => {
 // Kept on purpose (documented in the README) to prove that Express 5
 // forwards rejected promises to the error-handling middleware.
 app.get('/api/crash', async () => {
-  await getAllBooks();
+  await Book.countDocuments();
   throw new Error('Deliberate crash to test the error-handling middleware');
 });
 
@@ -265,6 +348,12 @@ app.use((err, req, res, next) => {
     return res.status(400).json({ error: 'Request body contains malformed JSON' });
   }
 
+  // Known database errors -> 400 / 409
+  const translated = translateDatabaseError(err);
+  if (translated) {
+    return res.status(translated.status).json(translated.body);
+  }
+
   // Anything else: log on the server, hide details from the client
   console.error(err);
   res.status(500).json({ error: 'Something went wrong' });
@@ -274,6 +363,8 @@ app.use((err, req, res, next) => {
 // A short serverSelectionTimeoutMS makes a missing database fail fast.
 try {
   await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
+  // Wait until the indexes (including the unique ones) are built
+  await Promise.all([Author.init(), Book.init()]);
   console.log(`Connected to MongoDB at ${MONGODB_URI}`);
 } catch (error) {
   console.error(`Could not connect to MongoDB at ${MONGODB_URI}: ${error.message}`);
