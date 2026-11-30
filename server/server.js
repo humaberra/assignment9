@@ -392,35 +392,33 @@ app.delete('/api/books/:id', async (req, res) => {
 
 // ---------- Statistics ----------
 
-// Computes statistics from the CURRENT data (nothing is stored separately)
-function computeStats(books) {
-  const readCount = books.filter((book) => book.read).length;
-  const ratings = books.filter((book) => book.rating !== null).map((book) => book.rating);
-
-  const averageRating =
-    ratings.length === 0
-      ? null
-      : Math.round((ratings.reduce((sum, r) => sum + r, 0) / ratings.length) * 10) / 10;
-
-  // Only genres that have at least one book appear (built immutably)
-  const byGenre = books.reduce(
-    (counts, book) => ({ ...counts, [book.genre]: (counts[book.genre] ?? 0) + 1 }),
-    {}
-  );
-
-  return {
-    total: books.length,
-    read: readCount,
-    unread: books.length - readCount,
-    averageRating,
-    byGenre,
-  };
-}
-
-// GET /api/stats -> statistics computed from the database on every request
+// GET /api/stats -> computed by MongoDB's aggregation pipeline on every request
 app.get('/api/stats', async (req, res) => {
-  const books = await Book.find();
-  res.status(200).json(computeStats(books));
+  const [summaryRows, genreRows] = await Promise.all([
+    Book.aggregate([
+      {
+        $group: {
+          _id: null,
+          total: { $sum: 1 },
+          read: { $sum: { $cond: ['$read', 1, 0] } },
+          averageRating: { $avg: '$rating' }, // $avg ignores null ratings
+        },
+      },
+    ]),
+    Book.aggregate([{ $group: { _id: '$genre', count: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
+  ]);
+
+  // An empty collection gives no summary row at all
+  const summary = summaryRows[0] ?? { total: 0, read: 0, averageRating: null };
+
+  res.status(200).json({
+    total: summary.total,
+    read: summary.read,
+    unread: summary.total - summary.read,
+    averageRating:
+      summary.averageRating === null ? null : Math.round(summary.averageRating * 10) / 10,
+    byGenre: Object.fromEntries(genreRows.map((row) => [row._id, row.count])),
+  });
 });
 
 // GET /api/crash -> deliberately throws inside an async handler.
