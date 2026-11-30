@@ -39,7 +39,7 @@ export default function App() {
       setError(null);
       try {
         const data = await getBooks(filters, controller.signal);
-        setBooks(data);
+                setBooks(data.books);
       } catch (err) {
         if (err.name === 'AbortError') {
           return; // cancelled on purpose: not a real error
