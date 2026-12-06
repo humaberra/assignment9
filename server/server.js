@@ -4,6 +4,7 @@ import mongoose from 'mongoose';
 import Author from './models/Author.js';
 import Book, { GENRES } from './models/Book.js';
 import { requestLogger } from './middleware/logger.js';
+import { validateId } from './middleware/validateId.js';
 
 const app = express();
 
@@ -59,14 +60,10 @@ function pickFields(body, fields) {
   );
 }
 
-// isObjectIdOrHexString accepts only an ObjectId or a 24-character hex string,
-// which is exactly what our ids look like (see the README self-study notes).
+// Used for ids that are NOT in the path (the "author" field and query value).
+// Ids in the path (":id") are checked by the validateId middleware.
 function isValidId(id) {
   return mongoose.isObjectIdOrHexString(id);
-}
-
-function sendInvalidId(res, id) {
-  return res.status(400).json({ error: `Invalid id "${id}": it must be a 24-character hex ObjectId` });
 }
 
 function sendNotFound(res, resource, id) {
@@ -211,11 +208,8 @@ app.get('/api/authors', async (req, res) => {
 });
 
 // GET /api/authors/:id -> one author
-app.get('/api/authors/:id', async (req, res) => {
+app.get('/api/authors/:id', validateId, async (req, res) => {
   const { id } = req.params;
-  if (!isValidId(id)) {
-    return sendInvalidId(res, id);
-  }
 
   const author = await Author.findById(id);
   if (!author) {
@@ -236,11 +230,8 @@ app.post('/api/authors', async (req, res) => {
 });
 
 // PATCH /api/authors/:id -> change only the fields sent (find -> change -> save)
-app.patch('/api/authors/:id', async (req, res) => {
+app.patch('/api/authors/:id', validateId, async (req, res) => {
   const { id } = req.params;
-  if (!isValidId(id)) {
-    return sendInvalidId(res, id);
-  }
   if (!isPlainObject(req.body)) {
     return sendNotObject(res);
   }
@@ -257,11 +248,8 @@ app.patch('/api/authors/:id', async (req, res) => {
 
 // DELETE /api/authors/:id -> only an author who has no books.
 // MongoDB does not protect references, so the check is done here.
-app.delete('/api/authors/:id', async (req, res) => {
+app.delete('/api/authors/:id', validateId, async (req, res) => {
   const { id } = req.params;
-  if (!isValidId(id)) {
-    return sendInvalidId(res, id);
-  }
 
   const author = await Author.findById(id);
   if (!author) {
@@ -307,11 +295,8 @@ app.get('/api/books', async (req, res) => {
 });
 
 // GET /api/books/:id -> one book with its author populated
-app.get('/api/books/:id', async (req, res) => {
+app.get('/api/books/:id', validateId, async (req, res) => {
   const { id } = req.params;
-  if (!isValidId(id)) {
-    return sendInvalidId(res, id);
-  }
 
   const book = await Book.findById(id).populate(AUTHOR_POPULATE);
   if (!book) {
@@ -340,11 +325,8 @@ app.post('/api/books', async (req, res) => {
 
 // PUT /api/books/:id -> replace a book with a complete body (find -> change -> save).
 // Optional fields that are omitted return to their defaults.
-app.put('/api/books/:id', async (req, res) => {
+app.put('/api/books/:id', validateId, async (req, res) => {
   const { id } = req.params;
-  if (!isValidId(id)) {
-    return sendInvalidId(res, id);
-  }
   if (!isPlainObject(req.body)) {
     return sendNotObject(res);
   }
@@ -368,11 +350,8 @@ app.put('/api/books/:id', async (req, res) => {
 
 // PATCH /api/books/:id -> change only the fields sent (find -> change -> save).
 // save() validates the whole book, so the rating rule still applies.
-app.patch('/api/books/:id', async (req, res) => {
+app.patch('/api/books/:id', validateId, async (req, res) => {
   const { id } = req.params;
-  if (!isValidId(id)) {
-    return sendInvalidId(res, id);
-  }
   if (!isPlainObject(req.body)) {
     return sendNotObject(res);
   }
@@ -394,13 +373,10 @@ app.patch('/api/books/:id', async (req, res) => {
 });
 
 // DELETE /api/books/:id -> 204 with no body
-app.delete('/api/books/:id', async (req, res) => {
+app.delete('/api/books/:id', validateId, async (req, res) => {
   const { id } = req.params;
-  if (!isValidId(id)) {
-    return sendInvalidId(res, id);
-  }
 
-    const deleted = await Book.findByIdAndDelete(id);
+  const deleted = await Book.findByIdAndDelete(id);
   if (!deleted) {
     return sendNotFound(res, 'Book', id);
   }
