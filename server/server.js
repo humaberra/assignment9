@@ -3,6 +3,7 @@ import cors from 'cors';
 import mongoose from 'mongoose';
 import Author from './models/Author.js';
 import Book, { GENRES } from './models/Book.js';
+import { requestLogger } from './middleware/logger.js';
 
 const app = express();
 
@@ -23,6 +24,9 @@ if (typeof JWT_SECRET !== 'string' || JWT_SECRET.length < MIN_SECRET_LENGTH) {
   );
   process.exit(1);
 }
+
+// 1. Logger first, so EVERY request is logged: preflights, 401s and 404s too
+app.use(requestLogger);
 
 // CORS: allow ONLY the client's exact origin (never '*').
 // X-Total-Count and Location are exposed so the browser lets the client read them.
