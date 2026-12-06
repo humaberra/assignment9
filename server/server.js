@@ -1,8 +1,10 @@
 import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
+import bcrypt from 'bcrypt';
 import Author from './models/Author.js';
 import Book, { GENRES } from './models/Book.js';
+import User, { BCRYPT_COST, checkPassword } from './models/User.js';
 import { requestLogger } from './middleware/logger.js';
 import { validateId } from './middleware/validateId.js';
 
@@ -108,9 +110,12 @@ function translateDatabaseError(error) {
 
   if (error?.code === 11000) {
     const fields = Object.keys(error.keyPattern ?? {});
-    const message = fields.includes('name')
-      ? 'An author with this name already exists'
-      : 'A book with this title by this author already exists';
+    let message = 'A book with this title by this author already exists';
+    if (fields.includes('email')) {
+      message = 'An account with this email already exists';
+    } else if (fields.includes('name')) {
+      message = 'An author with this name already exists';
+    }
     return { status: 409, body: { error: message } };
   }
 
@@ -198,6 +203,41 @@ function buildBookFilter({ genre, read, author, tag, q }) {
     ...(q !== null && { title: { $regex: escapeRegex(q), $options: 'i' } }),
   };
 }
+
+// ---------- Authentication routes (public) ----------
+
+// POST /api/auth/register -> create an account from email and password.
+// Only email and password are read from the body: a "role" (or anything else)
+// is ignored, so registration ALWAYS creates a normal "user".
+app.post('/api/auth/register', async (req, res) => {
+  if (!isPlainObject(req.body)) {
+    return sendNotObject(res);
+  }
+
+  const { email, password } = req.body;
+  if (typeof email !== 'string' || typeof password !== 'string') {
+    return res.status(400).json({ error: 'email and password are required and must be strings' });
+  }
+
+  const passwordError = checkPassword(password);
+  if (passwordError) {
+    return res.status(400).json({ error: 'Validation failed', details: [passwordError] });
+  }
+
+  const user = new User({ email });
+  // Check the email format BEFORE spending ~0.25 s on bcrypt
+  await user.validate(['email']);
+
+  // The password itself is never stored and never logged: only its hash.
+  // bcrypt.hash is asynchronous, so it does not block other requests.
+  user.passwordHash = await bcrypt.hash(password, BCRYPT_COST);
+
+  // A duplicate email is rejected HERE by the unique index (code 11000 -> 409),
+  // not by a search before the insert (two requests could pass that search).
+  await user.save();
+
+  res.status(201).location('/api/me').json(user);
+});
 
 // ---------- Author routes ----------
 
@@ -456,7 +496,7 @@ app.use((err, req, res, next) => {
 try {
   await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
   // Wait until the indexes (including the unique ones) are built
-  await Promise.all([Author.init(), Book.init()]);
+  await Promise.all([Author.init(), Book.init(), User.init()]);
   console.log(`Connected to MongoDB at ${MONGODB_URI}`);
 } catch (error) {
   console.error(`Could not connect to MongoDB at ${MONGODB_URI}: ${error.message}`);
