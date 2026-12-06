@@ -2,11 +2,13 @@ import express from 'express';
 import cors from 'cors';
 import mongoose from 'mongoose';
 import bcrypt from 'bcrypt';
+import jwt from 'jsonwebtoken';
 import Author from './models/Author.js';
 import Book, { GENRES } from './models/Book.js';
-import User, { BCRYPT_COST, checkPassword } from './models/User.js';
+import User, { BCRYPT_COST, MAX_PASSWORD_BYTES, checkPassword } from './models/User.js';
 import { requestLogger } from './middleware/logger.js';
 import { validateId } from './middleware/validateId.js';
+import { signToken, sendUnauthorized, getTokenLifetime } from './middleware/auth.js';
 
 const app = express();
 
@@ -27,6 +29,22 @@ if (typeof JWT_SECRET !== 'string' || JWT_SECRET.length < MIN_SECRET_LENGTH) {
   );
   process.exit(1);
 }
+
+// A wrong JWT_EXPIRES_IN (for example "one hour") would make every login fail,
+// so it is tested once here, also before listening.
+try {
+  jwt.sign({}, JWT_SECRET, { algorithm: 'HS256', expiresIn: getTokenLifetime() });
+} catch {
+  console.error(`JWT_EXPIRES_IN="${process.env.JWT_EXPIRES_IN}" is not valid. Use e.g. 1h, 15m or 3600.`);
+  process.exit(1);
+}
+
+// A real bcrypt hash of a random value, computed once at start-up.
+// When the email is unknown, the login route compares the password with THIS
+// hash, so it takes as long as for a known email with a wrong password.
+const DUMMY_HASH = await bcrypt.hash(crypto.randomUUID(), BCRYPT_COST);
+
+const INVALID_CREDENTIALS = 'Invalid email or password';
 
 // 1. Logger first, so EVERY request is logged: preflights, 401s and 404s too
 app.use(requestLogger);
@@ -237,6 +255,38 @@ app.post('/api/auth/register', async (req, res) => {
   await user.save();
 
   res.status(201).location('/api/me').json(user);
+});
+
+// POST /api/auth/login -> check the credentials and issue a token.
+// An unknown email and a wrong password get EXACTLY the same 401.
+app.post('/api/auth/login', async (req, res) => {
+  if (!isPlainObject(req.body)) {
+    return sendNotObject(res);
+  }
+
+  const { email, password } = req.body;
+  if (typeof email !== 'string' || typeof password !== 'string' || email.trim() === '' || password === '') {
+    return res.status(400).json({ error: 'email and password are required and must be strings' });
+  }
+
+  // Emails are stored in lower case, so lower-casing the input makes the
+  // comparison case-insensitive. The hash is excluded by default: ask for it.
+  const user = await User.findOne({ email: email.trim().toLowerCase() }).select('+passwordHash');
+
+  // bcrypt.compare ALWAYS runs (against the dummy hash for an unknown email),
+  // so the response time does not reveal whether the email exists.
+  const passwordMatches = await bcrypt.compare(password, user?.passwordHash ?? DUMMY_HASH);
+
+  // Registration never accepts more than 72 bytes, so a longer password can
+  // never be right (bcrypt would otherwise compare only its first 72 bytes).
+  const tooLong = Buffer.byteLength(password, 'utf8') > MAX_PASSWORD_BYTES;
+
+  if (!user || !passwordMatches || tooLong) {
+    return sendUnauthorized(res, { message: INVALID_CREDENTIALS });
+  }
+
+  // toJSON removes passwordHash, even though it was selected above
+  res.status(200).json({ token: signToken(user), user });
 });
 
 // ---------- Author routes ----------
