@@ -15,6 +15,15 @@ const bookSchema = new mongoose.Schema(
       minLength: [1, 'title must be 1 to 100 characters after trimming'],
       maxLength: [100, 'title must be 1 to 100 characters after trimming'],
     },
+    // The user the book belongs to. It is ALWAYS set by the server from the
+    // authenticated user (never from the request body), and immutable: once
+    // the book exists, its owner can no longer be changed.
+    owner: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'User',
+      required: [true, 'owner is required'],
+      immutable: true,
+    },
     // Referencing: the book stores only the author's ObjectId
     author: {
       type: mongoose.Schema.Types.ObjectId,
@@ -87,11 +96,15 @@ const bookSchema = new mongoose.Schema(
   }
 );
 
-// Two books may not have the same title AND author.
+// The SAME user may not have two books with the same title AND author,
+// but two different users may both have "Dune" by Frank Herbert.
 // The collation with strength 2 makes the comparison case-insensitive,
 // so "Dune" and "dune" by the same author count as duplicates.
+// owner comes first, so this index also speeds up "all books of this user".
+// (The old { title, author } index is removed by "npm run seed", which
+// calls Book.syncIndexes(); see the README.)
 bookSchema.index(
-  { title: 1, author: 1 },
+  { owner: 1, title: 1, author: 1 },
   { unique: true, collation: { locale: 'en', strength: 2 } }
 );
 
