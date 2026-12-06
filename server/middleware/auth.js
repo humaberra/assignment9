@@ -1,4 +1,6 @@
 import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
+import User from '../models/User.js';
 
 // The ONLY algorithm used to sign and to verify tokens
 const JWT_ALGORITHM = 'HS256';
@@ -37,4 +39,58 @@ export function sendUnauthorized(res, { message = 'Authentication required', inv
     ? 'Bearer realm="reading-list", error="invalid_token"'
     : 'Bearer realm="reading-list"';
   return res.status(401).set('WWW-Authenticate', challenge).json({ error: message });
+}
+
+// "Bearer <header>.<payload>.<signature>" (each part is base64url)
+const BEARER_PATTERN = /^Bearer ([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)$/;
+
+// Authentication: WHO is calling?
+// Reads the Authorization header, verifies the token, loads the user and
+// stores it in req.user. Every failure that is the CLIENT's fault ends in a
+// 401 with a generic message. Any other error (for example the database is
+// down while loading the user) is passed to the error handler -> 500.
+export async function requireAuth(req, res, next) {
+  try {
+    const header = req.get('Authorization');
+    if (!header) {
+      return sendUnauthorized(res);
+    }
+
+    const match = BEARER_PATTERN.exec(header);
+    if (!match) {
+      return sendUnauthorized(res, { invalidToken: true });
+    }
+
+    let payload;
+    try {
+      // jwt.verify checks the signature AND the expiry. The algorithm is
+      // PINNED: a token signed with any other algorithm (or "none") is refused.
+      payload = jwt.verify(match[1], getSecret(), { algorithms: [JWT_ALGORITHM] });
+    } catch (error) {
+      // TokenExpiredError and NotBeforeError are subclasses of
+      // JsonWebTokenError (bad signature, malformed token, wrong algorithm...)
+      if (error instanceof jwt.JsonWebTokenError) {
+        return sendUnauthorized(res, { invalidToken: true });
+      }
+      throw error; // not the client's fault
+    }
+
+    if (typeof payload.sub !== 'string' || !mongoose.isObjectIdOrHexString(payload.sub)) {
+      return sendUnauthorized(res, { invalidToken: true });
+    }
+
+    // The user is loaded from the DATABASE on every request: a deleted user's
+    // token stops working at once, and req.user.role is the CURRENT role,
+    // not the one written in the token when it was issued.
+    // A database error here is thrown -> catch below -> next(err) -> 500.
+    const user = await User.findById(payload.sub);
+    if (!user) {
+      return sendUnauthorized(res, { invalidToken: true });
+    }
+
+    req.user = user;
+    next();
+  } catch (error) {
+    next(error);
+  }
 }

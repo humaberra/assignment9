@@ -8,7 +8,7 @@ import Book, { GENRES } from './models/Book.js';
 import User, { BCRYPT_COST, MAX_PASSWORD_BYTES, checkPassword } from './models/User.js';
 import { requestLogger } from './middleware/logger.js';
 import { validateId } from './middleware/validateId.js';
-import { signToken, sendUnauthorized, getTokenLifetime } from './middleware/auth.js';
+import { requireAuth, signToken, sendUnauthorized, getTokenLifetime } from './middleware/auth.js';
 
 const app = express();
 
@@ -49,11 +49,13 @@ const INVALID_CREDENTIALS = 'Invalid email or password';
 // 1. Logger first, so EVERY request is logged: preflights, 401s and 404s too
 app.use(requestLogger);
 
-// CORS: allow ONLY the client's exact origin (never '*').
+// 2. CORS: allow ONLY the client's exact origin (never '*').
+// Registered BEFORE requireAuth: the browser's preflight (OPTIONS) request
+// never carries the Authorization header, and cors answers it right here.
 // X-Total-Count and Location are exposed so the browser lets the client read them.
 app.use(cors({ origin: CLIENT_ORIGIN, exposedHeaders: ['X-Total-Count', 'Location'] }));
 
-// Parse JSON request bodies (must be registered BEFORE the routes)
+// 3. Parse JSON request bodies (must be registered BEFORE the routes)
 app.use(express.json());
 
 // ---------- Helpers ----------
@@ -222,7 +224,7 @@ function buildBookFilter({ genre, read, author, tag, q }) {
   };
 }
 
-// ---------- Authentication routes (public) ----------
+// ---------- 4. Authentication routes (public) ----------
 
 // POST /api/auth/register -> create an account from email and password.
 // Only email and password are read from the body: a "role" (or anything else)
@@ -287,6 +289,18 @@ app.post('/api/auth/login', async (req, res) => {
 
   // toJSON removes passwordHash, even though it was selected above
   res.status(200).json({ token: signToken(user), user });
+});
+
+// ---------- Everything below requires a valid token ----------
+
+// 5. requireAuth is applied to whole PATH PREFIXES, not route by route:
+// a route added later under one of these paths is protected automatically.
+// The public auth routes above are registered BEFORE this line.
+app.use(['/api/me', '/api/books', '/api/authors', '/api/stats', '/api/crash'], requireAuth);
+
+// GET /api/me -> the user the token belongs to (loaded by requireAuth)
+app.get('/api/me', (req, res) => {
+  res.status(200).json(req.user);
 });
 
 // ---------- Author routes ----------
