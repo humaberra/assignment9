@@ -94,3 +94,20 @@ export async function requireAuth(req, res, next) {
     next(error);
   }
 }
+
+// Authorization: is this user ALLOWED to do it?
+// A function that RETURNS a middleware, so each route can say which roles it
+// accepts: requireRole('admin'). It must run after requireAuth (it needs
+// req.user). The user is known, but not allowed -> 403 (not 401).
+export function requireRole(...roles) {
+  return (req, res, next) => {
+    if (!req.user) {
+      // A programming mistake (wrong order), not the client's fault -> 500
+      return next(new Error('requireRole() must be registered after requireAuth'));
+    }
+    if (!roles.includes(req.user.role)) {
+      return res.status(403).json({ error: `Forbidden: this action requires the role "${roles.join('" or "')}"` });
+    }
+    next();
+  };
+}

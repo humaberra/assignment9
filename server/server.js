@@ -8,7 +8,7 @@ import Book, { GENRES } from './models/Book.js';
 import User, { BCRYPT_COST, MAX_PASSWORD_BYTES, checkPassword } from './models/User.js';
 import { requestLogger } from './middleware/logger.js';
 import { validateId } from './middleware/validateId.js';
-import { requireAuth, signToken, sendUnauthorized, getTokenLifetime } from './middleware/auth.js';
+import { requireAuth, requireRole, signToken, sendUnauthorized, getTokenLifetime } from './middleware/auth.js';
 
 const app = express();
 
@@ -335,8 +335,10 @@ app.post('/api/authors', async (req, res) => {
   res.status(201).location(`/api/authors/${author.id}`).json(author);
 });
 
-// PATCH /api/authors/:id -> change only the fields sent (find -> change -> save)
-app.patch('/api/authors/:id', validateId, async (req, res) => {
+// PATCH /api/authors/:id -> change only the fields sent (find -> change -> save).
+// Admin only. The role is checked BEFORE the id: a normal user gets 403
+// whatever id they send.
+app.patch('/api/authors/:id', requireRole('admin'), validateId, async (req, res) => {
   const { id } = req.params;
   if (!isPlainObject(req.body)) {
     return sendNotObject(res);
@@ -352,9 +354,9 @@ app.patch('/api/authors/:id', validateId, async (req, res) => {
   res.status(200).json(author);
 });
 
-// DELETE /api/authors/:id -> only an author who has no books.
+// DELETE /api/authors/:id -> admin only, and only an author who has no books.
 // MongoDB does not protect references, so the check is done here.
-app.delete('/api/authors/:id', validateId, async (req, res) => {
+app.delete('/api/authors/:id', requireRole('admin'), validateId, async (req, res) => {
   const { id } = req.params;
 
   const author = await Author.findById(id);
