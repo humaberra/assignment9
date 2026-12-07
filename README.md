@@ -916,3 +916,90 @@ The same preflight sent with curl is the last request of 5.1.
 
 ---
 
+## 6. Reasoning questions
+
+### 1. Order
+*Experiment:* I moved `app.use(cors(...))` below the `requireAuth` line, restarted the server
+and reloaded the books page while logged in as alice. The console showed, for `/api/me`,
+`/api/books?order=asc&page=1&limit=5`, `/api/stats` and `/api/authors`: *"Access to fetch at
+'http://localhost:3000/api/me' from origin 'http://localhost:5173' has been blocked by CORS policy:
+Response to preflight request doesn't pass access control check: No 'Access-Control-Allow-Origin'
+header is present on the requested resource."*, followed by `GET ... net::ERR_FAILED`, and the page
+showed "Could not load books: Failed to fetch". The server log showed what failed first: only
+**`OPTIONS` preflights**, all answered with **`401`** (`OPTIONS /api/books?order=asc&page=1&limit=5 401`,
+then `OPTIONS /api/me 401`, `/api/authors 401`, `/api/stats 401`), and **no `GET` at all**. The
+browser never puts the token in a preflight, so `requireAuth` answered `401` before `cors` could add
+its headers, the preflight failed, and the browser never sent the real requests.
+Logging in failed too, in a different way: `POST /api/auth/login` is registered before
+`requireAuth`, so the server processed it, but its response had no `Access-Control-Allow-Origin`
+header (cors now ran only after the routes), so the browser blocked it ("No
+'Access-Control-Allow-Origin' header is present on the requested resource") and the form showed
+"Failed to fetch". I restored the order afterwards with `git checkout -- server/server.js`.
+
+### 2. Hashing
+SHA-256 is built to be **fast**: a GPU computes billions of hashes per second, so a stolen
+table of SHA-256 hashes can be brute-forced quickly, and without a salt the same password
+always gives the same hash (rainbow tables). bcrypt is **deliberately slow and salted**,
+and its cost factor makes it slower as hardware gets faster.
+*Experiment (`npm run bcrypt-timing`):* cost 10 took about **47 ms**, cost 12 about **184 ms**
+and cost 14 about **741 ms** per hash on my computer (21.3, 5.4 and 1.3 hashes per second).
+Every +1 doubles the work, so 14 is about 16× slower than 10 (741 / 47 ≈ 15.8). For an attacker
+that means 16× fewer guesses per second for every stolen hash. For my login route it means every
+login (and registration) waits that long and uses a CPU core, so cost 14 (about **0.75 s** per
+login) would make logging in noticeably slow and make the server easier to overload with login
+requests. Cost 12 is a compromise.
+
+### 3. Tampering
+*Experiment:* I decoded the payload of alice's token, changed `"role":"user"` to `"role":"admin"`,
+re-encoded it and kept the original signature (request **13** in 5.1). The API answered
+**`401`** with `error="invalid_token"`, because `jwt.verify` recomputes the HMAC-SHA256 of header +
+payload with the secret and it no longer matched the signature (`JsonWebTokenError: invalid
+signature`). `jwt.decode` on the same token returned the changed payload **with `role: "admin"`**
+without any complaint, because it only base64-decodes and never checks the signature, so anyone
+could make themselves admin if it were used for decisions. (Also, my server reads the role from
+the database user, not from the token.)
+
+### 4. Status codes
+- **401:** `GET /api/me` without a token. We do not know who is calling, so `403` ("you are not
+  allowed") would be wrong, and `404` would hide the real problem: the client must log in.
+- **403:** alice (`user`) sends `DELETE /api/authors/:id`. She is authenticated, so `401` would
+  wrongly tell the client to log in again (it would not help). The author exists and authors are
+  shared, so there is nothing to hide, and `404` would be a lie.
+- **404:** alice asks for `GET /api/books/<bob's book id>`. `403` would confirm that the book
+  exists and belongs to someone else, which leaks information. `401` is wrong because alice is
+  logged in. For her, that book simply does not exist.
+
+### 5. Login messages
+*Experiment:* the two responses had the same status line (`401 Unauthorized`), the same
+`WWW-Authenticate` header and the same body `{"error":"Invalid email or password"}`; even
+`Content-Length` (37) and the `ETag` are identical, because the body is the same; only `Date`
+differs. Five measurements each (table at the end of 5.1): wrong password **0.183–0.189 s**,
+unknown email **0.183–0.188 s**, so there is **no measurable difference**: both take about one
+cost-12 bcrypt compare (~0.18 s, the same as the 184 ms of question 2), because the unknown email
+is compared against the dummy hash. Without the dummy hash the unknown email would answer in a
+few milliseconds and reveal which emails exist. What can still leak: **registration** answers
+`409` for an existing email, small timing differences from the database lookup can be measured
+over many requests, and no rate limiting means an attacker can try many emails.
+
+### 6. Logout
+*Experiment:* logged in as alice, I read my token in the DevTools console with
+`JSON.parse(localStorage.getItem('readingList.session')).token`, clicked **Log out** and then sent
+`curl -i -H "Authorization: Bearer <old token>" http://localhost:3000/api/me`. It **still returned
+`200 OK` with alice's user** (`{"email":"alice@example.com","role":"user",...}`). The token was
+issued at 18:48 and expires one hour later, so it keeps working until 19:48. Logging out only
+deletes the token in the browser; the server is stateless and accepts any correctly signed,
+unexpired token until its `exp`. To really invalidate it the server would need state: a deny list
+of revoked token ids (`jti`) checked in `requireAuth`, or a `tokenVersion` stored on the user and
+in the token that is increased on logout, or very short-lived access tokens with refresh tokens
+that can be revoked.
+
+### 7. Token storage
+My client keeps `{ token, user }` in **`localStorage`**. Any JavaScript running on the page can
+read it, so an **XSS** vulnerability (injected script, a malicious dependency) could steal the
+token and use it from anywhere until it expires. With an **`httpOnly` cookie** JavaScript could not
+read the token at all, so XSS could no longer steal it. But the browser would send the cookie
+automatically with every request to the API, which brings **CSRF** (another site making the
+browser send authenticated requests), so I would need `SameSite` cookies and/or CSRF tokens, plus
+`credentials: 'include'` and `Access-Control-Allow-Credentials` in CORS.
+
+---
