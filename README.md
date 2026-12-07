@@ -1002,4 +1002,80 @@ automatically with every request to the API, which brings **CSRF** (another site
 browser send authenticated requests), so I would need `SameSite` cookies and/or CSRF tokens, plus
 `credentials: 'include'` and `Access-Control-Allow-Credentials` in CORS.
 
+---## 7. Self-study notes
+
+- **bcrypt's 72-byte limit.** bcrypt (from 1999) uses the password as the key of the Blowfish
+  cipher, whose key setup accepts at most 72 bytes; everything after byte 72 is ignored, so two
+  long passwords with the same first 72 bytes would have the same hash. The limit is in **bytes,
+  not characters**: in UTF-8, `ü` or `ş` take 2 bytes and an emoji 4. I enforce it with
+  `Buffer.byteLength(password, 'utf8') > 72` → `400` in `checkPassword` (`models/User.js`), used by
+  registration and `seed-admin`, and login refuses longer passwords too.
+- **Removing the timing difference.** `bcrypt.compare` costs ~a quarter of a second, a database
+  lookup a few milliseconds. If the route returned immediately for an unknown email, response time
+  would reveal which emails are registered. I compute `DUMMY_HASH = await bcrypt.hash(randomUUID(), 12)`
+  once at start-up and compare against it when no user is found, so both paths do one compare at
+  the same cost.
+- **A strong random secret.** `crypto.randomBytes(48).toString('base64url')` gives 48
+  cryptographically random bytes (384 bits) as 64 URL-safe characters. HS256 needs a secret at least
+  as long as the hash (256 bits); a short or guessable secret can be brute-forced offline from any
+  token, and the attacker could then sign their own admin tokens. That is why the server exits for
+  secrets shorter than 32 characters and the `.env.example` placeholder is deliberately too short.
+- **`jwt.verify` options and errors.** `algorithms: ['HS256']` pins the accepted algorithm (prevents
+  `alg: none` and algorithm-confusion attacks). Errors: `TokenExpiredError` (has `expiredAt`),
+  `NotBeforeError` (`nbf` in the future) and `JsonWebTokenError` for everything else (`invalid
+  signature`, `jwt malformed`, `invalid algorithm`). The first two extend `JsonWebTokenError`, so one
+  `instanceof jwt.JsonWebTokenError` catches all client-side problems; any other error is re-thrown
+  to `next(err)`. Other options: `expiresIn` and `subject` in `jwt.sign`. A plain number string for
+  `expiresIn` is read as **milliseconds**, so `getTokenLifetime()` turns `"3600"` into the number 3600.
+- **`WWW-Authenticate`.** RFC 9110 requires a `401` response to include it: it tells the client which
+  authentication scheme to use (`Bearer`). RFC 6750 adds `error="invalid_token"` when a token was sent
+  but is expired, revoked or malformed. A `403` does not need it, because authenticating again would
+  not help.
+- **Producing an expired token.** The evidence script signs a token with the real secret and
+  `expiresIn: '1s'`, waits two seconds and sends it. The other way is `JWT_EXPIRES_IN=5s` in `.env`,
+  restart, log in and wait.
+- **Refresh tokens (explained only).** The access token stays short-lived (for example 5–15 minutes) so a stolen
+  one is useful only briefly. At login the server also issues a long-lived **refresh token**, stored
+  on the server (or its hash) and usually in an `httpOnly` cookie. When the access token expires, the
+  client sends the refresh token to an endpoint like `POST /api/auth/refresh` and gets a new access
+  token without typing the password. Because refresh tokens are stored, they **can be revoked** on
+  logout, and rotating them on every use helps detect theft.
+- **`select: false` and `immutable`.** `select: false` keeps `passwordHash` out of every query unless
+  it is requested with `.select('+passwordHash')`. `immutable: true` makes Mongoose ignore any later
+  change to `Book.owner`.
+- **`Model.syncIndexes()`.** `Model.init()` only creates missing indexes; it never deletes the old
+  `title_1_author_1` index, which would still block two users from having the same book.
+  `syncIndexes()` also drops indexes that are no longer in the schema, so the seed script calls it.
+
 ---
+
+## 8. Challenges
+
+
+- **Giving the token to the request helper early enough.** Setting the token inside a `useEffect`
+  of the `AuthProvider` would be too late after a reload: React runs child effects **before**
+  parent effects, so `BooksPage` would send its first request without a token and get a `401`.
+  Reading `localStorage` once when `AuthContext.jsx` is loaded solves it.
+- **The old unique index.** After adding `owner`, the Assignment 10 index `{ title, author }` stays
+  in an existing database and would still block two users from owning the same book (`409`).
+  `Model.init()` does not remove it; `Book.syncIndexes()` in the seed script does.
+- **`aggregate()` and the owner.** `find({ owner: '…' })` casts a string to an ObjectId, but
+  `$match` in an aggregation does not, so a string id would match nothing. The statistics pass
+  `req.user._id`, which is already an ObjectId.
+- **Logging out only on the right 401.** A wrong password at login is also a `401`. The request
+  helper calls the unauthorized handler only if the request **carried a token**; otherwise the
+  login form would show "Your session has expired" for a typo.
+- **MongoDB was not ready right after starting Docker.** After opening Docker Desktop and running
+  `docker compose up -d`, `npm run dev` connected to MongoDB but never printed "Connected" or
+  "Server listening": the start-up waits for `Author.init()`, `Book.init()` and `User.init()`, and the
+  container's log showed an operation "interrupted as its client disconnected" when I stopped the
+  server. Restarting the server a few seconds later fixed it; the database simply needed a moment
+  after the engine started.
+- **`node --watch` restarted the server on its own.** The server log showed
+  "Change detected in ...\node_modules\lodash.once\index.js" and later in `iconv-lite`, although I had
+  not changed anything there (on Windows something else touches these files). If the browser sent a
+  request during such a restart, the client showed "Failed to fetch". For the browser tests I ran the
+  server with `npm start` (no `--watch`) and restarted it by hand after each server change.
+- **Pasting multi-line commands.** Pasting a multi-line shell command (a heredoc) into the VS Code
+  terminal joined all lines into one, so I added the new `.env` variables with one `echo` command per
+  line instead.
