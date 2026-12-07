@@ -7,7 +7,9 @@
     "start": "node --env-file=.env server.js",
     "dev": "node --watch --env-file=.env server.js",
     "seed": "node --env-file=.env seed.js",
-    "seed-admin": "node --env-file=.env seed-admin.js"
+    "seed-admin": "node --env-file=.env seed-admin.js",
+    "evidence": "node --env-file=.env scripts/evidence.js",
+    "bcrypt-timing": "node scripts/bcrypt-timing.js"
   },
   "keywords": [],
   "author": "hüma berra kolukısa",
