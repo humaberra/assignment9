@@ -244,3 +244,12 @@ button:disabled {
 .role-admin {
   background: #ffe0e0;
 }
+
+/* Author row actions (administrators only) */
+.author-actions {
+  display: flex;
+  gap: 0.3rem;
+}
+.author-list li.author-edit {
+  display: block;
+}

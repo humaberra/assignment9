@@ -7,7 +7,8 @@ import {
   deleteBook,
   getStats,
 } from '../api/books.js';
-import { getAuthors, createAuthor, deleteAuthor } from '../api/authors.js';
+import { getAuthors, createAuthor, updateAuthor, deleteAuthor } from '../api/authors.js';
+import { useAuth } from '../AuthContext.jsx';
 import { PAGE_SIZE } from '../constants.js';
 import BookFilters from '../components/BookFilters.jsx';
 import BookList from '../components/BookList.jsx';
@@ -21,6 +22,10 @@ import UserBar from '../components/UserBar.jsx';
 const INITIAL_FILTERS = { q: '', genre: '', author: '', read: '', sort: '', order: 'asc' };
 
 export default function BooksPage() {
+  const { user } = useAuth();
+  // Only mirrors the server's rule (PATCH/DELETE authors = admin only)
+  const isAdmin = user.role === 'admin';
+
   const [books, setBooks] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -187,6 +192,15 @@ export default function BooksPage() {
     setAuthorsKey((key) => key + 1);
   }
 
+  // Throws on failure so the edit form can show the server's message
+  // (for example the 403 if a non-admin request is sent anyway)
+  async function handleUpdateAuthor(author, changes) {
+    setAuthorError(null);
+    await updateAuthor(author.id, changes);
+    setAuthorsKey((key) => key + 1);
+    refresh(); // the book list shows author names
+  }
+
   async function handleDeleteAuthor(author) {
     if (!window.confirm(`Delete author "${author.name}"?`)) {
       return;
@@ -243,7 +257,9 @@ export default function BooksPage() {
           <StatsPanel stats={stats} error={statsError} />
           <AuthorManager
             authors={authors}
+            canManage={isAdmin}
             onAdd={handleAddAuthor}
+            onUpdate={handleUpdateAuthor}
             onDelete={handleDeleteAuthor}
             busyId={authorBusyId}
             error={authorError}
