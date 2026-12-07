@@ -160,3 +160,117 @@ Registered in `server.js` in exactly this order:
 
 ---
 
+## 4. API overview and design decisions
+
+### Routes and rules
+| Method and path | Who | Success | Errors |
+| --- | --- | --- | --- |
+| `POST /api/auth/register` | public | `201` user (no hash) | `400`, `409` |
+| `POST /api/auth/login` | public | `200 { token, user }` | `400`, `401` |
+| `GET /api/me` | authenticated | `200` | `401` |
+| `GET /api/books` (filters, sort, paging) | owner only | `200` + `X-Total-Count` | `400`, `401` |
+| `GET/PUT/PATCH/DELETE /api/books/:id`, `POST /api/books` | owner only | `200` / `201` / `204` | `400`, `401`, `404`, `409` |
+| `GET /api/stats` | authenticated, **own books only** | `200` | `401` |
+| `GET /api/authors`, `GET /api/authors/:id`, `POST /api/authors` | authenticated | `200` / `201` | `400`, `401`, `404`, `409` |
+| `PATCH /api/authors/:id`, `DELETE /api/authors/:id` | **admin only** | `200` / `204` | `400`, `401`, `403`, `404`, `409` |
+
+### Users and passwords
+- `User`: `email` (required, trimmed, **lower case**, plausible format,
+  **unique index**), `passwordHash` (required, **`select: false`**), `role`
+  (`user` | `admin`, default `user`), timestamps. There is no `password` field
+  anywhere, and the schema is strict, so a `password` property is never stored.
+- The shared `toJSON` transform also **deletes `passwordHash`**, so even a query
+  that selected it (the login route does) can never send it.
+- **Registration** reads only `email` and `password` from the body. A `role`
+  or any other field is ignored, so it always creates a `user`. Both must be
+  strings; the password must be **8+ characters and at most 72 bytes**
+  (`Buffer.byteLength`, see the self-study notes). The email format is validated
+  *before* hashing, then the password is hashed with **`await bcrypt.hash(password, 12)`**.
+- A **duplicate email** is a `409` produced by the unique index (error `11000`
+  in the shared `translateDatabaseError`), not by a search before the insert.
+- **Login** lower-cases the email, loads the user with `.select('+passwordHash')`
+  and **always** runs `bcrypt.compare`: against the user's hash, or against a
+  **dummy hash** computed at start-up when the email is unknown. An unknown email and a wrong
+  password both get the same `401 {"error":"Invalid email or password"}` with
+  `WWW-Authenticate: Bearer realm="reading-list"`.
+
+### Tokens
+- `jwt.sign({ role }, JWT_SECRET, { algorithm: 'HS256', subject: user.id, expiresIn })`:
+  the payload is `{ "role", "sub", "iat", "exp" }`: the id as `sub`, the
+  role, and the two standard time claims that `jsonwebtoken` adds. No email and no hash
+  (a JWT is signed, not encrypted: anyone can read the payload).
+- `jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] })` **pins the
+  algorithm**, so a token with `"alg": "none"` or any other algorithm is refused.
+- `JWT_SECRET` has no fallback; `JWT_EXPIRES_IN` is checked at start-up too.
+
+### `requireAuth` and the status codes
+- No `Authorization` header → `401`; not `Bearer <a.b.c>` → `401`;
+  `jwt.verify` throws `JsonWebTokenError` (bad signature, malformed, wrong
+  algorithm) or its subclasses `TokenExpiredError` / `NotBeforeError` → `401`;
+  `sub` not an ObjectId or the user no longer exists → `401`. Every `401` has the
+  same generic message and a `WWW-Authenticate: Bearer` header
+  (with `error="invalid_token"` when a token was sent but refused).
+- Any other error, for example a **database error while loading the user**, goes
+  to `next(err)` → the error handler → `500`. The user is loaded from the database on every
+  request, so `req.user.role` is the *current* role, not the one in the token.
+- **`403`** comes from `requireRole(...roles)`: the user is known but not allowed.
+- **`404`** for a book that does not exist **or** belongs to someone else: every
+  book query includes the owner (`{ _id, owner: req.user._id }`, and `owner` in
+  the list filter, the count and the `$match` of both statistics pipelines), so
+  the two cases cannot be told apart.
+
+### Ownership
+- `Book.owner` is a required `ObjectId` reference to `User`, marked
+  **`immutable`**. It is set only by the server: `new Book({ ...fields, owner: req.user._id })`.
+  `owner` is not in the list of copied fields, so an `owner` in a `POST`, `PUT` or
+  `PATCH` body is ignored.
+- The unique index is now `{ owner: 1, title: 1, author: 1 }` with the same
+  case-insensitive collation as before: alice and bob can both own "Dune", but
+  alice cannot own it twice.
+- `GET /api/stats` starts both aggregation pipelines with `{ $match: { owner: req.user._id } }`.
+  `aggregate()` does not cast values like `find()` does, so the owner must be an ObjectId,
+  and `req.user._id` is one.
+- The one deliberate exception: before deleting an author, the count of books uses
+  **all users' books**, because an author must not disappear while anybody still has one of
+  their books (`409`).
+
+### Unchanged from Assignment 10
+Filters, search, sorting and paging with `X-Total-Count`, the aggregation
+statistics, the `400` with `details` for validation errors, `409` from the unique
+indexes, the JSON answer for malformed JSON, the `/api` 404 fallback and the
+four-parameter error handler. `validateId` now replaces the inline id checks of
+all seven routes with an `:id`.
+
+### The React client
+- **`api/request.js`** keeps the current token in a module variable and adds
+  `Authorization: Bearer <token>` to every request when there is one. If a request
+  that **carried a token** gets a `401`, it calls the registered **unauthorized
+  handler**. A `401` without a token, such as a wrong password at login, is only an error
+  for the form.
+- **`AuthContext`** (`useAuth()`) provides `user`, `token`, `login`, `register`
+  and `logout`. The session `{ token, user }` (nothing else, never the
+  password) is saved in `localStorage`. The stored token is handed to the request helper
+  **when `AuthContext.jsx` is loaded, before React renders**, because child components'
+  effects run before their parents' effects, and an effect in the provider would be
+  too late for the first request of `BooksPage`. After a reload, `GET /api/me`
+  refreshes the stored user.
+- The **unauthorized handler** clears the session and sets the notice "Your session has
+  expired. Please log in again."; `ProtectedRoute` then redirects to `/login`,
+  where the notice is shown.
+- **`ProtectedRoute`** redirects visitors without a session to `/login` with
+  `state: { from: location }`, and the login page sends them back to that page after
+  logging in (try opening `/profile` while logged out).
+- **`LoginPage`** has a login / register toggle, shows the server's messages
+  (including `details`), and disables the submit button during the request.
+  Registration logs the new user in right away.
+- **`UserBar`** on every protected page shows the signed-in email and role and a
+  **Log out** button.
+- **Role-aware UI:** only an administrator sees **Edit** and **Delete** next to
+  the authors. If a non-admin request is sent anyway, the server's `403` message is shown.
+  This only mirrors the server's rule.
+- Still true: components never call `fetch`, the screen changes only after the
+  server confirms, React state is updated immutably, and user text is rendered
+  by React as text (never as HTML).
+
+---
+
