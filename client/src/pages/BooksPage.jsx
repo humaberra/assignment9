@@ -16,6 +16,7 @@ import StatsPanel from '../components/StatsPanel.jsx';
 import AuthorManager from '../components/AuthorManager.jsx';
 import Pagination from '../components/Pagination.jsx';
 import ErrorMessage from '../components/ErrorMessage.jsx';
+import UserBar from '../components/UserBar.jsx';
 
 const INITIAL_FILTERS = { q: '', genre: '', author: '', read: '', sort: '', order: 'asc' };
 
@@ -207,7 +208,8 @@ export default function BooksPage() {
 
   return (
     <div className="app">
-      <h1>Reading List</h1>
+      <UserBar />
+      <h1>My Reading List</h1>
       <div className="layout">
         <main>
           <BookForm

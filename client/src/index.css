@@ -211,3 +211,36 @@ button:disabled {
   cursor: pointer;
   font: inherit;
 }
+
+/* Signed-in user bar */
+.user-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  padding-bottom: 0.75rem;
+  margin-bottom: 1rem;
+  border-bottom: 1px solid #ddd;
+}
+.user-bar nav {
+  display: flex;
+  gap: 1rem;
+}
+.user-bar nav a.active {
+  font-weight: 600;
+}
+.user-info {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+.role {
+  border-radius: 999px;
+  padding: 0.05rem 0.55rem;
+  font-size: 0.8rem;
+  background: #e8e8ee;
+}
+.role-admin {
+  background: #ffe0e0;
+}
