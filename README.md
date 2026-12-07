@@ -896,21 +896,30 @@ tags are still embedded as an array of strings.
 
 ### 5.3 CORS preflight in the browser
 
-Logged in as alice, I reloaded the books page with the Network tab open (filter
-"All"). Before `GET /api/books?order=asc&page=1&limit=5` the browser sent an
-**`OPTIONS /api/books?order=asc&page=1&limit=5`** preflight, because the real request
-carries an `Authorization` header, which is not a "simple" header.
+Logged in as alice, I opened DevTools > Network, typed `api/` in the Network filter and reloaded
+the books page. Before every API call the browser sent a request of type **`preflight`**, for
+example before `GET /api/books?order=asc&page=1&limit=5` (and the same for `stats`, `authors`
+and `me`), because the real requests carry an `Authorization` header, which is not a "simple"
+header.
 
-- Preflight request headers: `Origin: http://localhost:5173`,
-  `Access-Control-Request-Method: GET`,
-  `Access-Control-Request-Headers: authorization`. **There is no
-  `Authorization` header in the preflight itself.**
-- Preflight response: `204 No Content` with
-  `Access-Control-Allow-Origin: http://localhost:5173`,
-  `Access-Control-Allow-Methods: GET,HEAD,PUT,PATCH,POST,DELETE`,
-  `Access-Control-Allow-Headers: authorization` (the `cors` package mirrors the
-  requested headers), `Vary: Origin, Access-Control-Request-Headers`.
-- Then the real `GET` was sent **with** `Authorization: Bearer eyJ…` and got `200`.
+- **Preflight** — Request URL `http://localhost:3000/api/books?order=asc&page=1&limit=5`,
+  Request Method **`OPTIONS`**, Status Code **`204 No Content`**.
+  - Request headers: `Origin: http://localhost:5173`, `Access-Control-Request-Method: GET`,
+    `Access-Control-Request-Headers: authorization`, `Sec-Fetch-Mode: cors`.
+    **There is no `Authorization` header in the preflight itself.**
+  - Response headers that allowed the real request:
+    `Access-Control-Allow-Origin: http://localhost:5173`,
+    `Access-Control-Allow-Methods: GET,HEAD,PUT,PATCH,POST,DELETE`,
+    `Access-Control-Allow-Headers: authorization` (the `cors` package mirrors the requested
+    headers), `Access-Control-Expose-Headers: X-Total-Count,Location`,
+    `Vary: Origin, Access-Control-Request-Headers`.
+- **Real request** — right after it, the browser sent `GET` to the same URL **with**
+  `Authorization: Bearer eyJ…` and got **`200 OK`** with
+  `Access-Control-Allow-Origin: http://localhost:5173` and `X-Total-Count: 7` (the route is
+  protected, so the 200 shows the token was accepted).
+- The list also showed one cancelled (red) request per endpoint: in development React's
+  `StrictMode` runs effects twice, and the first request is aborted by the `AbortController`
+  of the effect's cleanup.
 
 The same preflight sent with curl is the last request of 5.1.
 
@@ -1002,7 +1011,9 @@ automatically with every request to the API, which brings **CSRF** (another site
 browser send authenticated requests), so I would need `SameSite` cookies and/or CSRF tokens, plus
 `credentials: 'include'` and `Access-Control-Allow-Credentials` in CORS.
 
----## 7. Self-study notes
+---
+
+## 7. Self-study notes
 
 - **bcrypt's 72-byte limit.** bcrypt (from 1999) uses the password as the key of the Blowfish
   cipher, whose key setup accepts at most 72 bytes; everything after byte 72 is ignored, so two
