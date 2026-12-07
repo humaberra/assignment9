@@ -213,9 +213,11 @@ function parseListQuery(query) {
   };
 }
 
-// Builds the MongoDB filter from the parsed options (a new object)
-function buildBookFilter({ genre, read, author, tag, q }) {
+// Builds the MongoDB filter from the parsed options (a new object).
+// The owner is ALWAYS part of it: a user only ever sees their own books.
+function buildBookFilter(ownerId, { genre, read, author, tag, q }) {
   return {
+    owner: ownerId,
     ...(genre !== null && { genre }),
     ...(read !== null && { read }),
     ...(author !== null && { author }),
@@ -360,6 +362,8 @@ app.delete('/api/authors/:id', validateId, async (req, res) => {
     return sendNotFound(res, 'Author', id);
   }
 
+  // Deliberately counts the books of ALL users (no owner here): an author
+  // must not disappear while ANY user still has one of their books.
   const bookCount = await Book.countDocuments({ author: id });
   if (bookCount > 0) {
     return res.status(409).json({
@@ -382,7 +386,7 @@ app.get('/api/books', async (req, res) => {
   }
 
   const { sort, order, page, limit } = parsed.options;
-  const filter = buildBookFilter(parsed.options);
+  const filter = buildBookFilter(req.user._id, parsed.options);
   const direction = order === 'desc' ? -1 : 1;
 
   // _id is a tie-breaker so the order (and the paging) is stable
@@ -398,11 +402,18 @@ app.get('/api/books', async (req, res) => {
   res.status(200).set('X-Total-Count', String(total)).json(books);
 });
 
+// Every query for ONE book includes the owner: { _id, owner }.
+// A book of another user is therefore simply "not found": the client cannot
+// tell it apart from a book that does not exist (404 in both cases).
+function ownBook(req) {
+  return { _id: req.params.id, owner: req.user._id };
+}
+
 // GET /api/books/:id -> one book with its author populated
 app.get('/api/books/:id', validateId, async (req, res) => {
   const { id } = req.params;
 
-  const book = await Book.findById(id).populate(AUTHOR_POPULATE);
+  const book = await Book.findOne(ownBook(req)).populate(AUTHOR_POPULATE);
   if (!book) {
     return sendNotFound(res, 'Book', id);
   }
@@ -421,7 +432,9 @@ app.post('/api/books', async (req, res) => {
     return sendUnknownAuthor(res, fields.author);
   }
 
-  const book = new Book(fields);
+  // pickFields never copies "owner" from the body: the owner is the
+  // authenticated user, whatever the request says.
+  const book = new Book({ ...fields, owner: req.user._id });
   await book.save(); // validation + unique index (409) happen here
   await book.populate(AUTHOR_POPULATE);
   res.status(201).location(`/api/books/${book.id}`).json(book);
@@ -435,7 +448,7 @@ app.put('/api/books/:id', validateId, async (req, res) => {
     return sendNotObject(res);
   }
 
-  const book = await Book.findById(id);
+  const book = await Book.findOne(ownBook(req));
   if (!book) {
     return sendNotFound(res, 'Book', id);
   }
@@ -445,7 +458,8 @@ app.put('/api/books/:id', validateId, async (req, res) => {
     return sendUnknownAuthor(res, fields.author);
   }
 
-  // Required fields that are missing become undefined -> "required" errors
+  // Required fields that are missing become undefined -> "required" errors.
+  // "owner" is not in BOOK_FIELDS (and is immutable), so PUT cannot change it.
   book.set({ title: undefined, author: undefined, year: undefined, ...BOOK_DEFAULTS, ...fields });
   await book.save();
   await book.populate(AUTHOR_POPULATE);
@@ -460,7 +474,7 @@ app.patch('/api/books/:id', validateId, async (req, res) => {
     return sendNotObject(res);
   }
 
-  const book = await Book.findById(id);
+  const book = await Book.findOne(ownBook(req));
   if (!book) {
     return sendNotFound(res, 'Book', id);
   }
@@ -480,7 +494,7 @@ app.patch('/api/books/:id', validateId, async (req, res) => {
 app.delete('/api/books/:id', validateId, async (req, res) => {
   const { id } = req.params;
 
-  const deleted = await Book.findByIdAndDelete(id);
+  const deleted = await Book.findOneAndDelete(ownBook(req));
   if (!deleted) {
     return sendNotFound(res, 'Book', id);
   }
@@ -490,10 +504,14 @@ app.delete('/api/books/:id', validateId, async (req, res) => {
 
 // ---------- Statistics ----------
 
-// GET /api/stats -> computed by MongoDB's aggregation pipeline on every request
+// GET /api/stats -> computed by MongoDB's aggregation pipeline on every request,
+// ONLY from the caller's own books. aggregate() does not cast values like
+// find() does, so the owner must be a real ObjectId (req.user._id is one).
 app.get('/api/stats', async (req, res) => {
+  const ownBooks = { $match: { owner: req.user._id } };
   const [summaryRows, genreRows] = await Promise.all([
     Book.aggregate([
+      ownBooks,
       {
         $group: {
           _id: null,
@@ -503,7 +521,11 @@ app.get('/api/stats', async (req, res) => {
         },
       },
     ]),
-    Book.aggregate([{ $group: { _id: '$genre', count: { $sum: 1 } } }, { $sort: { _id: 1 } }]),
+    Book.aggregate([
+      ownBooks,
+      { $group: { _id: '$genre', count: { $sum: 1 } } },
+      { $sort: { _id: 1 } },
+    ]),
   ]);
 
   // An empty collection gives no summary row at all
@@ -522,8 +544,8 @@ app.get('/api/stats', async (req, res) => {
 // GET /api/crash -> deliberately throws inside an async handler.
 // Kept on purpose (documented in the README) to prove that Express 5
 // forwards rejected promises to the error-handling middleware.
-app.get('/api/crash', async () => {
-  await Book.countDocuments();
+app.get('/api/crash', async (req) => {
+  await Book.countDocuments({ owner: req.user._id });
   throw new Error('Deliberate crash to test the error-handling middleware');
 });
 
